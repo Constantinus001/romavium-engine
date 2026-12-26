@@ -65,6 +65,17 @@ The counts above describe work in the code. Actual frame time depends on the sce
 - The standard GPU-driven scene and meshlet cullers reserve output ranges per active GPU wave. These passes handle engine geometry. A game's custom indirect compute culler still controls its own soldiers.
 - The optional upstream `-instance-cull` path for eligible direct instances uses eight visibility masks per 256 inputs and keeps input order. It is separate from indirect crowd draws.
 
+## Sailing and naval combat
+
+The **Romavium / Ships** component category provides reusable physics for scenes with an active **Water Body**. These components are opt-in. Existing custom ship controllers should keep their own force model unless you deliberately replace it.
+
+1. Give the hull a dynamic Rigidbody and a solid collider. Put the origin at the waterline, with +X toward the bow and +Z up. Size the collider so its fully submerged displacement exceeds the loaded mass. Enable waves on the water for pitch and roll.
+2. Add **Sailing Ship** on the hull. Set Water explicitly for a single sea or leave it empty to use the water under the keel. Supply world-space WindVelocity in inches per second. On the host, call `SetHelm(throttle, steering)` with sail exposure from 0 to 1 and steering from −1 to 1. Positive steering turns to port while moving forward.
+3. Add a child at each muzzle. Aim its local +X down the barrel and add **Marine Cannon**. Call `Fire()` on the host after checking the player's authority. The gun inherits the muzzle velocity, applies recoil and traces one ballistic round at a time. Reload time and flight time both constrain the next shot.
+4. Hook the gun's OnFired and OnImpact callbacks for effects. OnImpact reports a water splash separately. Hull damage uses the engine damage system. At zero health the ship loses buoyancy and raises OnSunk. The host can restore positive Health to enable buoyancy again.
+
+Use a host-owned hull for multiplayer. Game code supplies input, permission checks, aiming, projectile presentation and networking of visual effects. This is a component library for new scenes, separate from any custom game water shader or navigation system.
+
 ## Editing animation in Movie Maker
 
 In an editor scene, use the chevrons beside Play to pause and step to the previous or next frame at the project's frame rate. Stepping is disabled during recording.
