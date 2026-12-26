@@ -10,6 +10,14 @@
 [Documentation]: https://sbox.game/dev/doc/
 [Contributing]: CONTRIBUTING.md
 
+# Romavium Engine
+
+This independent s&box fork targets large instanced crowds and laptops. See the
+[build and graphics guide](ROMAVIUM.md) for Low, Laptop and Standard settings,
+editor memory changes and the limits of the 100,000-soldier target.
+
+The upstream s&box overview follows. Use this fork's clone URL in the guide above.
+
 # s&box
 
 [s&box](https://sbox.game) is a modern game engine, built on Valve's Source 2 and the latest .NET technology, it provides a modern intuitive editor for creating games.

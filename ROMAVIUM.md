@@ -1,0 +1,73 @@
+# Romavium Engine
+
+An independent fork of [Facepunch/sbox-public](https://github.com/Facepunch/sbox-public), based on [425eb9845](https://github.com/Facepunch/sbox-public/commit/425eb9845e77d17cb3f16b865d9c71d185f8fcbd). The renderer changes apply to the managed engine and its Borealis shaders. Keep the upstream [license](LICENSE.md) and notices. The native runtime comes from the upstream setup process. This repository contains no Romavium project or game assets.
+
+## Build on Windows
+
+Use the [upstream prerequisites](README.md#prerequisites) including the .NET 11 SDK. In PowerShell, use a separate checkout from your Steam install.
+
+```powershell
+git clone https://github.com/Constantinus001/romavium-engine.git
+Set-Location romavium-engine
+$env:ROMAVIUM_MANAGED_LAUNCHER = '1'
+.\Setup.bat
+```
+
+The environment setting selects the framework-dependent desktop launcher for Developer builds on machines without a native linker. Omit it to use the default NativeAOT launcher. Retail builds always use NativeAOT. Setup restores upstream binaries, builds the engine and content, and installs the upstream Git hooks. Allow time and disk space for the initial download.
+
+## Choose a graphics profile
+
+Run the fork's editor from its own game directory with Steam running. Replace the example path with your project. Omit the final switch for automatic selection. The same switches work with the fork's game host.
+
+```powershell
+Set-Location game
+$env:FACEPUNCH_ENGINE = $PWD.Path
+.\sbox-dev.exe -project "D:\Projects\MyGame\MyGame.sbproj" -romavium-low
+```
+
+The startup log reports the profile, selected Vulkan adapter and device-local memory. The selection describes the adapter already in use. It does not switch GPUs or change the system's display settings.
+
+| Profile | Automatic selection | Override | Background model work | Base model upload budget |
+| --- | --- | --- | --- | --- |
+| Low | Integrated or discrete with up to 4 GiB | `-romavium-low` | 2 ms base, 5 ms maximum | 8 MiB |
+| Laptop | Discrete above 4 through 6 GiB | `-romavium-laptop` | 3 ms base, 8 ms maximum | 16 MiB |
+| Standard | Larger discrete, software or unknown | `-romavium-standard` | Upstream | Upstream |
+
+Choose one switch. If combined, Standard wins, then Low, then Laptop. Budgets spread background work across frames and may delay new detail during fast camera moves. Upload budgets scale with the model time allowance. Loading screens have separate model budgets. All three profiles use the shared drawing optimizations.
+
+### How Low preserves detail
+
+- Low leaves resolution, anti-aliasing, lighting, shadows, geometry, animation and UI settings alone. Games still control their own quality settings.
+- Streamed materials with a large projected footprint can request up to 2048 pixels on the longest side. Draws without coverage data request 1024. A larger measured request for the same material still wins. A stricter `r_texture_stream_max_resolution` applies.
+- When demand exceeds the pool, the streamer prioritizes recent visible detail missing from the currently loaded texture. Unused high-detail mips become eligible to return after eight seconds. Pinned resources keep their existing behavior.
+- The default Low streaming pool targets one quarter of device-local memory, capped at 1024 MiB, or 512 MiB if the heap size is unknown. An explicit `-borealisvulkan-texturebudget` in MiB takes precedence. This budget covers streamed textures only. Other allocations and shared system memory still matter.
+
+## Rendering large armies
+
+100,000 soldiers is a design target. The engine does not create a battle or simulate combat. Use a game-side population model, compact state buffers, and separate near, middle and far lists. Keep nearby characters detailed and use lower-cost meshes at distance. Build visible lists and indirect arguments on the GPU, then use `Graphics.DrawModelInstancedIndirect` with a transform buffer per list. Keep the transform capacity large enough for the largest list and clamp the written count to that capacity. Avoid per-frame readback.
+
+- Laptop and Low reserve at least 131,072 sequential instance IDs on first use (512 KiB). The buffer can grow. A deferred upload and a pooled CPU array avoid a synchronous initialization wait and a fresh large allocation on growth.
+- Repeated indirect draws reuse unchanged shader bindings. Direct upright instances use a simpler transform calculation. Changes to the material, buffer backing, view textures or transform stream still update the affected bindings.
+- Adjacent staging writes can share a copy. Disjoint writes to the same upload buffer avoid unnecessary transfer barriers. Overlap retains ordering.
+- The standard GPU-driven scene and meshlet cullers reserve output ranges per active GPU wave. These passes handle engine geometry. A game's custom indirect compute culler still controls its own soldiers.
+- The optional upstream `-instance-cull` path for eligible direct instances uses eight visibility masks per 256 inputs and keeps input order. It is separate from indirect crowd draws.
+
+## Editor memory
+
+The decoded preview cache targets 64 MiB and 512 entries. It can keep one larger preview. Shared icons, active widgets, native copies and on-disk PNGs are outside this estimate. The thumbnail queue reuses nodes, finishes pending file requests on removal or shutdown, and drops stale asset path mappings on rename. Large render scratch arrays shrink after 240 low-use retirements. Inactive recording slots release large storage after 240 unused extracts.
+
+## Verification limits
+
+Offline compilation can catch source and shader errors. It cannot establish minimum hardware, frame rate, image quality or a leak-free editor. Before publishing performance claims, compare the same scene and camera route with the upstream revision, including the approach, first contact, close-up melee and an overhead view. Record CPU and GPU frame times, slow frames and peak VRAM. Check process memory after several identical open, play, stop and close cycles. Look for sustained growth after warm-up.
+
+For source-only iteration after dependencies are available, use the following from the repository root. Full setup is still needed for a fresh checkout's content.
+
+```powershell
+$env:ROMAVIUM_MANAGED_LAUNCHER = '1'
+dotnet run --project engine/Tools/SboxBuild/SboxBuild.csproj -- build --config Developer
+Set-Location game
+$env:FACEPUNCH_ENGINE = $PWD.Path
+foreach ($name in 'borealis_gpu_driven_cull_cs', 'borealis_instance_cull_cs', 'borealis_meshlet_cull_cs') {
+    .\bin\managed\ShaderCompiler.exe -slang -rebuild -only $name
+}
+```
