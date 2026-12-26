@@ -1857,9 +1857,21 @@ public sealed unsafe class CommandList
 	{
 		ArgumentOutOfRangeException.ThrowIfNegative( size );
 		var align = (long)Math.Max( alignment, 16 );
-		if ( page is null || (page.Used + align - 1) / align * align + size > page.Size ) NewPage( size );
+		// Instance transforms and uniforms normally use power-of-two alignments.
+		// Compute the offset once, retaining exact stride alignment for other formats.
+		long offset = 0;
+		if ( page is not null )
+		{
+			long rounded = page.Used + align - 1;
+			offset = (align & (align - 1)) == 0 ? rounded & -align : rounded / align * align;
+		}
 
-		var offset = (page.Used + align - 1) / align * align;
+		if ( page is null || offset + size > page.Size )
+		{
+			NewPage( size );
+			offset = 0;
+		}
+
 		page.Used = offset + size;
 		return new UploadAllocation { Buffer = page.Buffer, Offset = offset, Data = new Span<byte>( (void*)(page.Mapped + (nint)offset), size ) };
 	}
