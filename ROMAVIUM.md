@@ -32,7 +32,7 @@ The startup log reports the profile, selected Vulkan adapter and device-local me
 | Profile | Automatic selection | Override | Background model work | Base model upload budget |
 | --- | --- | --- | --- | --- |
 | Low | Integrated or discrete with up to 4 GiB | `-romavium-low` | 2 ms base, 5 ms maximum | 8 MiB |
-| Laptop | Discrete above 4 through 6 GiB | `-romavium-laptop` | 3 ms base, 8 ms maximum | 16 MiB |
+| Laptop | Discrete above 4 GiB through 6272 MiB (6 GiB plus 128 MiB for auxiliary heaps) | `-romavium-laptop` | 3 ms base, 8 ms maximum | 16 MiB |
 | Standard | Larger discrete, software or unknown | `-romavium-standard` | Upstream | Upstream |
 
 Choose one switch. If combined, Standard wins, then Low, then Laptop. Budgets spread background work across frames and may delay new detail during fast camera moves. Upload budgets scale with the model time allowance. Loading screens have separate model budgets. All three profiles use the shared drawing optimizations.

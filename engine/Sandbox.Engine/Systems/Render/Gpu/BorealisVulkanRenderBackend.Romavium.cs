@@ -22,8 +22,12 @@ internal sealed partial class BorealisVulkanRenderBackend
 		if ( adapter.Software ) return RenderProfile.Standard;
 		if ( adapter.Integrated ) return RenderProfile.Low;
 		if ( !adapter.Discrete || adapter.DeviceLocalBytes == 0 ) return RenderProfile.Standard;
+		// Vulkan's device-local total includes small auxiliary heaps on some drivers.
+		// A 6 GiB Quadro P3200 reports 6237 MiB. Allow for those heaps at the
+		// laptop boundary without changing which cards get Low's texture cap.
+		const ulong heapAllowance = 128UL << 20;
 		if ( adapter.DeviceLocalBytes <= 4 * GiB ) return RenderProfile.Low;
-		return adapter.DeviceLocalBytes <= 6 * GiB ? RenderProfile.Laptop : RenderProfile.Standard;
+		return adapter.DeviceLocalBytes <= 6 * GiB + heapAllowance ? RenderProfile.Laptop : RenderProfile.Standard;
 	}
 
 	/// <summary>Apply the selected streaming limits once, before the first scene starts loading.</summary>
