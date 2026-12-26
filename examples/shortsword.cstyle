@@ -1,0 +1,47 @@
+{
+  "Left": {
+    "Animation": "sword_left",
+    "Windup": 0.28,
+    "Recovery": 0.38,
+    "Reach": 68,
+    "Radius": 6,
+    "Damage": 24,
+    "Cost": 14,
+    "GuardCost": 18
+  },
+  "Right": {
+    "Animation": "sword_right",
+    "Windup": 0.28,
+    "Recovery": 0.38,
+    "Reach": 68,
+    "Radius": 6,
+    "Damage": 24,
+    "Cost": 14,
+    "GuardCost": 18
+  },
+  "Overhead": {
+    "Animation": "sword_overhead",
+    "Windup": 0.46,
+    "Recovery": 0.38,
+    "Reach": 66,
+    "Radius": 6,
+    "Damage": 36,
+    "Cost": 14,
+    "GuardCost": 34
+  },
+  "Thrust": {
+    "Animation": "sword_thrust",
+    "Windup": 0.24,
+    "Recovery": 0.38,
+    "Reach": 82,
+    "Radius": 3,
+    "Damage": 19,
+    "Cost": 14,
+    "GuardCost": 18
+  },
+  "ParrySeconds": 0.14,
+  "ParryCooldown": 0.65,
+  "FeintFraction": 0.6,
+  "RegenPerSecond": 18,
+  "StaggerSeconds": 0.65
+}

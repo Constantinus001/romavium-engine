@@ -65,6 +65,19 @@ The counts above describe work in the code. Actual frame time depends on the sce
 - The standard GPU-driven scene and meshlet cullers reserve output ranges per active GPU wave. These passes handle engine geometry. A game's custom indirect compute culler still controls its own soldiers.
 - The optional upstream `-instance-cull` path for eligible direct instances uses eight visibility masks per 256 inputs and keeps input order. It is separate from indirect crowd draws.
 
+## Directional combat and modding
+
+Copy [shortsword.cstyle](examples/shortsword.cstyle) to a mounted project asset folder and assign it to **Directional Combat → Style** on a host-controlled fighter root. Add a collider or hitboxes and a damage receiver. Keep +X forward. Give each weapon or fighting school its own asset. The four moves, animation cue strings, stamina costs, timing and reach are data. Editing those values requires the project to reload the asset and leaves engine source alone.
+
+Host input or AI calls `Attack(CombatLane.Left)`, `Guard(CombatLane.Left)` or `LowerGuard()`. Left and right describe the incoming side from the defender's perspective. Validate player control in the game before calling. Hook `OnSwing` to play the named animation and `OnResolved` to show contact effects. The game supplies clips, input, team filtering in damage handling, health and client replication. A hit means physical contact, including scenery.
+
+- Guard the incoming lane within the front 120 degrees. A fresh guard can parry once during its window. Switching sides during cooldown allows a block without a new parry. A parry staggers the attacker. Running out of guard stamina staggers the defender and lets the hit through.
+- Guard early in windup to feint. The attack cost stays spent. Rest in Ready to regenerate stamina. Changing a weapon leaves the committed swing's damage, lane, reach and timing intact.
+- Each committed swing uses one swept sphere along the selected lane at contact, including missed attacks. The game can use its own animated weapon traces or army simulation with the same `DirectionalRules.Resolve` decision and `CombatStyle.Move` data. Check `IsUsable()` on each move before accepting mod content. Invalid or nonfinite move values disable that attack.
+- For distant armies, store plain move values and call the guard decision only for contacts. Avoid adding a component, physics body and animation controller to every distant soldier. The component is for individual actors. The engine does not automatically convert existing combat controllers or guarantee a particular crowd size.
+
+When extending styles, keep existing field and lane names stable. Give new fields defaults for older assets. Add game-specific effects in the callbacks so other games can reuse the same rules.
+
 ## Sailing and naval combat
 
 The **Romavium / Ships** component category provides reusable physics for scenes with an active **Water Body**. These components are opt-in. Existing custom ship controllers should keep their own force model unless you deliberately replace it.
