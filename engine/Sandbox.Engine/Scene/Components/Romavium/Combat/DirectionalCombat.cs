@@ -11,11 +11,20 @@ public enum MeleeResult { Miss, Hit, Block, Parry, GuardBreak }
 public static class DirectionalRules
 {
 	public static MeleeResult Resolve( CombatLane incoming, CombatLane guard, bool guarding, float facing,
-		bool parrying, float stamina, float guardCost )
+		bool parrying, float stamina, float guardCost ) =>
+		ResolveContact( incoming, guard, guarding, facing, 0.5, parrying, stamina, parrying ? 0 : guardCost );
+
+	/// <summary>
+	/// Resolve an existing contact without a scene trace. Pass the cosine of the guard half-angle,
+	/// and the final stamina cost for this particular block or timed parry. This never spends stamina.
+	/// </summary>
+	public static MeleeResult ResolveContact( CombatLane incoming, CombatLane guard, bool guarding,
+		double facing, double minimumFacing, bool parrying, float stamina, float cost, bool includeEdge = true )
 	{
-		if ( !guarding || incoming != guard || !(facing >= 0.5f) ) return MeleeResult.Hit;
-		if ( parrying ) return MeleeResult.Parry;
-		return stamina >= guardCost ? MeleeResult.Block : MeleeResult.GuardBreak;
+		if ( !guarding || incoming != guard || !(includeEdge ? facing >= minimumFacing : facing > minimumFacing) )
+			return MeleeResult.Hit;
+		if ( !(stamina >= cost) ) return MeleeResult.GuardBreak;
+		return parrying ? MeleeResult.Parry : MeleeResult.Block;
 	}
 }
 
@@ -70,8 +79,8 @@ public sealed class DirectionalCombat : Component
 		parryUntil = now;
 		if ( now >= nextParry )
 		{
-			parryUntil += Tune( Style.ParrySeconds, 0, 0.5f, 0.13f );
-			nextParry = now + Tune( Style.ParryCooldown, 0.5f, 5, 0.65f );
+			parryUntil += Style.ParryWindow();
+			nextParry = now + Style.ParryRetry();
 		}
 		return true;
 	}

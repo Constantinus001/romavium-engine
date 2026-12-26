@@ -38,6 +38,10 @@ public sealed class CombatStyle : GameResource
 	[Range( 0, 100 )] public float RegenPerSecond { get; set; } = 18;
 	[Range( 0.05f, 5 )] public float StaggerSeconds { get; set; } = 0.65f;
 
+	/// <summary>Use bounded combat timings even when loading a hand-edited resource.</summary>
+	public float ParryWindow() => ParrySeconds is >= 0 and <= 0.5f ? ParrySeconds : 0.13f;
+	public float ParryRetry() => ParryCooldown is >= 0.5f and <= 5 ? ParryCooldown : 0.65f;
+
 	public CombatMove Move( CombatLane lane ) => lane switch
 	{
 		CombatLane.Left => Left,

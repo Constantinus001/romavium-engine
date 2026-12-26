@@ -103,36 +103,45 @@ public sealed partial class SailingShip : Component, Component.IDamageable
 		UpdateFlooding();
 		if ( !Networking.IsHost || IsProxy || !Body.IsValid() || !Body.Active || Body.IsProxy || Health <= 0 ) return;
 
-		var keel = WorldPosition - WorldRotation.Up * Math.Clamp( KeelDepth, 1, 256 );
+		var position = WorldPosition;
+		var rotation = WorldRotation;
+		var keel = position - rotation.Up * Math.Clamp( KeelDepth, 1, 256 );
 		var sea = Water.IsValid() ? Water : WaterBody.Find( Scene, keel );
 		if ( !sea.IsValid() || (Water.IsValid() && !sea.Contains( keel )) ) return;
 
 		// Restrict drive to the mean surface plane. The existing buoyancy solver applies
 		// pitch, roll and heave using the same animated surface the water shader draws.
 		var up = sea.WorldRotation.Up;
-		var bow = WorldRotation.Forward;
+		var bow = rotation.Forward;
 		var forward = (bow - up * Vector3.Dot( up, bow )).Normal;
 		var port = Vector3.Cross( up, forward );
 		var velocity = Body.Velocity;
 		float speed = Vector3.Dot( velocity, forward );
 		float slip = Vector3.Dot( velocity, port );
-		var apparent = WindVelocity - velocity;
-		float along = Vector3.Dot( apparent, forward );
-		float across = Vector3.Dot( apparent, port );
-		float airSquared = along * along + across * across;
-		if ( !float.IsFinite( airSquared ) ) return;
-
-		// Lose drive close to headwind. A beam reach still pulls and pushes the hull sideways.
-		float reach = Math.Clamp( (along / MathF.Sqrt( Math.Max( 1, airSquared ) ) + 0.8f) * 1.5f, 0, 1 );
-		float pressure = Math.Min( 4, airSquared / (400 * 400) ) * Control( Throttle, 0 ) * Math.Clamp( SailPower, 0, 500 );
-		float drive = pressure * reach - speed * MathF.Abs( speed ) * 0.0006f;
-		float lateral = pressure * Math.Clamp( across / 400, -1, 1 ) * 0.2f - slip * 1.4f;
-		Body.ApplyForce( (forward * drive + port * lateral) * Body.Mass );
+		var load = Vector2.Zero;
+		float exposed = Control( Throttle, 0 );
+		if ( exposed > 0 && SailPower > 0 )
+		{
+			var apparent = WindVelocity - velocity;
+			float along = Vector3.Dot( apparent, forward );
+			float across = Vector3.Dot( apparent, port );
+			float airSquared = along * along + across * across;
+			// The calibrated hull uses pressure relative to 400 in/s and power per unit mass.
+			// All downwind angles saturate the reach curve. Only upwind needs normalization.
+			float reach = along >= 0 ? 1 : Math.Clamp( (along / MathF.Sqrt( Math.Max( 1, airSquared ) ) + 0.8f) * 1.5f, 0, 1 );
+			float pressure = Math.Min( 4, airSquared / (400 * 400) ) * exposed * Math.Min( SailPower, 500 );
+			if ( float.IsFinite( airSquared ) )
+				load = SailingWind.Resolve( pressure, 1, reach, Math.Clamp( across / 400, -1, 1 ) * 0.2f );
+		}
+		float drive = load.x - speed * MathF.Abs( speed ) * 0.0006f;
+		float lateral = load.y - slip * 1.4f;
+		float mass = Body.Mass;
+		Body.ApplyForce( (forward * drive + port * lateral) * mass );
 
 		// Push the stern away from the requested turn. Local flow at the rudder damps yaw.
-		var stern = WorldPosition - forward * Math.Clamp( RudderArm, 1, 2048 );
+		var stern = position - forward * Math.Clamp( RudderArm, 1, 2048 );
 		float flow = Vector3.Dot( Body.GetVelocityAtPoint( stern ), port );
 		float deflection = Control( Steering, -1 ) * speed * 0.45f;
-		Body.ApplyForceAt( stern, -port * (flow + deflection) * Body.Mass * 0.75f );
+		Body.ApplyForceAt( stern, -port * (flow + deflection) * mass * 0.75f );
 	}
 }

@@ -12,6 +12,11 @@ internal static class ProjectConfigEngineExtensions
 
 		compilerSettings.Clean();
 
+		// Configuration is a value copy. Include the capability in cache keys and generated
+		// projects without writing a fork-only symbol into shared project metadata.
+		if ( config.Type == "game" )
+			compilerSettings.DefineConstants += ";ROMAVIUM_ENGINE";
+
 		return compilerSettings;
 	}
 

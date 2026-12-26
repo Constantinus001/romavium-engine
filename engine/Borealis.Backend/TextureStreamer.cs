@@ -1512,12 +1512,23 @@ internal sealed class TextureStreamer
 		var waiting = 0;
 		foreach ( var texture in candidates )
 		{
+			var running = builds + admitted.Count;
+			if ( running >= buildsAtOnce || (running > 0 && ahead >= aheadMost) )
+			{
+				// Only the waiting count matters once the queue fills. If any upgrade
+				// fits, the smallest one (one extra mip) must fit both budgets.
+				if ( texture.Reachable < texture.ResidentTop )
+				{
+					var extra = texture.MipBytes[texture.ResidentTop - 1];
+					if ( extra <= budgetGrow && texture.ResidentBytes + extra <= videoGrow ) waiting++;
+				}
+				continue;
+			}
+
 			// Its whole image is new memory until the swap; the budget is charged what it adds to the resident bytes
 			var top = FinestAffordable( texture.MipBytes, texture.Reachable, texture.ResidentTop, texture.ResidentBytes, videoGrow, budgetGrow, out var bytes );
 			if ( top < 0 ) continue;
 			waiting++;
-			var running = builds + admitted.Count;
-			if ( running >= buildsAtOnce || (running > 0 && ahead >= aheadMost) ) continue;
 			videoGrow -= bytes;
 			budgetGrow -= bytes - texture.ResidentBytes;
 			ahead += bytes;
@@ -1534,10 +1545,18 @@ internal sealed class TextureStreamer
 	internal static int FinestAffordable( long[] mipBytes, int top, int residentTop, long residentBytes, long videoGrow, long budgetGrow, out long bytes )
 	{
 		top = Math.Max( top, 0 );
-		bytes = 0;
-		for ( int mip = top; mip < mipBytes.Length; mip++ ) bytes += mipBytes[mip];
-		while ( top < residentTop && (bytes > videoGrow || bytes - residentBytes > budgetGrow) ) bytes -= mipBytes[top++];
-		return top < residentTop ? top : -1;
+		// The resident image already accounts for every mip from residentTop onward.
+		// Walk only the extra levels, stopping at the first unaffordable one.
+		bytes = residentBytes;
+		var finest = residentTop;
+		while ( finest > top )
+		{
+			var next = bytes + mipBytes[finest - 1];
+			if ( next > videoGrow || next - residentBytes > budgetGrow ) break;
+			bytes = next;
+			finest--;
+		}
+		return finest < residentTop ? finest : -1;
 	}
 
 	void StartBuild( StreamedTexture texture, int top, long bytes )

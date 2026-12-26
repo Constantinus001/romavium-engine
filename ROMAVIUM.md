@@ -65,6 +65,15 @@ The counts above describe work in the code. Actual frame time depends on the sce
 - The standard GPU-driven scene and meshlet cullers reserve output ranges per active GPU wave. These passes handle engine geometry. A game's custom indirect compute culler still controls its own soldiers.
 - The optional upstream `-instance-cull` path for eligible direct instances uses eight visibility masks per 256 inputs and keeps input order. It is separate from indirect crowd draws.
 
+## Game integration
+
+Game projects compiled by this fork receive the `ROMAVIUM_ENGINE` C# symbol. The project settings, generated IDE projects and compiler cache key include the symbol through the same configuration copy. The saved project file remains portable. Guard fork-specific declarations and calls with `#if ROMAVIUM_ENGINE` and keep a fallback for projects that also target stock s&box.
+
+- A game with its own melee contact detection can call `DirectionalRules.ResolveContact` directly. Supply normalized facing as a dot product, the minimum dot product, the final cost including any parry discount and whether the edge of the cone counts. The caller handles stamina, damage and posture exactly once. `CombatStyle.ParryWindow()` and `ParryRetry()` return validated timing values.
+- On a local ocean chart, create a `SailingWind` once per weather region per simulation tick. Use its velocity for drift, speed for instruments and pressure for `SailingWind.Resolve`. Pass exposed areas in square metres, the drive coefficient of each rig and a signed side coefficient. The returned vector contains forward and lateral force in newtons. A game with its own hull simulation can feed these values into that solver directly.
+
+Texture upgrades now start at the cached resident size and consider only extra detail levels. After the queue fills, counting waiting textures uses the cheapest additional level. These changes leave texture budgets and target quality unchanged.
+
 ## Directional combat and modding
 
 Copy [shortsword.cstyle](examples/shortsword.cstyle) to a mounted project asset folder and assign it to **Directional Combat → Style** on a host-controlled fighter root. Add a collider or hitboxes and a damage receiver. Keep +X forward. Give each weapon or fighting school its own asset. The four moves, animation cue strings, stamina costs, timing and reach are data. Editing those values requires the project to reload the asset and leaves engine source alone.
