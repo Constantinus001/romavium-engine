@@ -78,11 +78,21 @@ void WriteDraw( uint nSlot, uint nTransform, uint nDraw, uint nIndexCount, uint 
 	g_Frame.Store( nCommand + 16, g_nCullFirstInstance + nSlot );
 }
 
-// The next slot of multi-draw nRun
+// Each group reads a single BatchRecord. All active lanes at a given append therefore
+// address the same counter, even when only part of the wave survives culling.
+uint ReserveVisible( uint nCounter )
+{
+	uint nCount = WaveActiveSum( 1u );
+	uint nPrefix = WavePrefixSum( 1u );
+	uint nBase = 0;
+	if ( WaveIsFirstLane() )
+		g_Frame.InterlockedAdd( nCounter, nCount, nBase );
+	return WaveReadLaneFirst( nBase ) + nPrefix;
+}
+
 uint TakeSlot( uint nRun )
 {
-	uint nIndex;
-	g_Frame.InterlockedAdd( g_nCullRuns + nRun * MultiDraw_Size + MultiDraw_Count, 1, nIndex );
+	uint nIndex = ReserveVisible( g_nCullRuns + nRun * MultiDraw_Size + MultiDraw_Count );
 	return g_Frame.Load( g_nCullRuns + nRun * MultiDraw_Size + MultiDraw_FirstSlot ) + nIndex;
 }
 
@@ -273,8 +283,7 @@ uint TakeSlot( uint nRun )
 				bool bListed = false;
 				if ( ( vVisibility.z & 2 ) != 0 && nFragment != None && nVertexBase != None && g_Stamps.Load( nFragment * 4 ) == g_nCullFrame )
 				{
-					uint nAt;
-					g_Frame.InterlockedAdd( g_nCullListed, 1, nAt );
+					uint nAt = ReserveVisible( g_nCullListed );
 					uint nEntry = g_nCullListed + ListedArguments_Size + nAt * ListedFragment_Size;
 					g_Frame.Store( nEntry + ListedFragment_Transform, nTransform );
 					g_Frame.Store( nEntry + ListedFragment_Draw, nDrawRecord );
@@ -301,8 +310,7 @@ uint TakeSlot( uint nRun )
 				}
 				else if ( bMeshlets )
 				{
-					uint nAt;
-					g_Frame.InterlockedAdd( g_nCullListed, 1, nAt );
+					uint nAt = ReserveVisible( g_nCullListed );
 					uint nEntry = g_nCullListed + ListedArguments_Size + nAt * ListedFragment_Size;
 					g_Frame.Store( nEntry + ListedFragment_Transform, nTransform );
 					g_Frame.Store( nEntry + ListedFragment_Draw, nDrawRecord );
@@ -334,8 +342,10 @@ uint TakeSlot( uint nRun )
 
 	}
 
-	// The group's survivors: one atomic a batch, in the pass kind and slot the view says
-	if ( nSurvivors > 0 )
+	// Combine the lanes before touching shared counters. Keep the group barrier unconditional.
+	nSurvivors = WaveActiveSum( nSurvivors );
+	nTriangles = WaveActiveSum( nTriangles );
+	if ( nSurvivors > 0 && WaveIsFirstLane() )
 	{
 		InterlockedAdd( g_nGroupSurvivors, nSurvivors );
 		InterlockedAdd( g_nGroupTriangles, nTriangles );

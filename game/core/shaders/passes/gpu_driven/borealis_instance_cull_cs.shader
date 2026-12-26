@@ -57,7 +57,9 @@ bool Visible( InstanceCullTransform t )
 }
 
 #define CULL_GROUP 256
-groupshared uint g_Scan[CULL_GROUP];
+// Pack by logical thread index. No assumption about hardware wave size or its lane order.
+#define CULL_WORDS ( CULL_GROUP / 32 )
+groupshared uint g_Visible[CULL_WORDS];
 
 // Process one draw per group and append each block's survivors in input order.
 [numthreads( CULL_GROUP, 1, 1 )]
@@ -80,20 +82,26 @@ groupshared uint g_Scan[CULL_GROUP];
 			keep = Visible( t );
 		}
 
-		// Inclusive scan of the kept flags across the block
-		g_Scan[lane] = keep ? 1u : 0u;
+		// Three synchronizations per tile. Each bit has one owner, including on the partial last tile.
+		if ( lane < CULL_WORDS ) g_Visible[lane] = 0;
 		GroupMemoryBarrierWithGroupSync();
-		[unroll]
-		for ( uint step = 1; step < CULL_GROUP; step <<= 1 )
-		{
-			uint before = lane >= step ? g_Scan[lane - step] : 0u;
-			GroupMemoryBarrierWithGroupSync();
-			g_Scan[lane] += before;
-			GroupMemoryBarrierWithGroupSync();
-		}
+		uint word = lane >> 5;
+		uint bit = 1u << ( lane & 31u );
+		if ( keep ) InterlockedOr( g_Visible[word], bit );
+		GroupMemoryBarrierWithGroupSync();
 
-		if ( keep ) CullKept[keptFirst + kept + g_Scan[lane] - 1] = t;
-		kept += g_Scan[CULL_GROUP - 1];
+		uint prefix = 0;
+		uint total = 0;
+		[unroll]
+		for ( uint w = 0; w < CULL_WORDS; ++w )
+		{
+			uint mask = g_Visible[w];
+			uint earlier = w < word ? 0xffffffffu : ( w == word ? bit - 1u : 0u );
+			prefix += countbits( mask & earlier );
+			total += countbits( mask );
+		}
+		if ( keep ) CullKept[keptFirst + kept + prefix] = t;
+		kept += total;
 		GroupMemoryBarrierWithGroupSync();
 	}
 

@@ -172,7 +172,7 @@ groupshared uint gs_Padded;
 groupshared uint gs_At;
 groupshared uint gs_Jobs;
 groupshared uint gs_Hole;
-groupshared uint gs_Scan[64];
+groupshared uint gs_IndexCursor;
 
 // Below this share of a fragment's triangles culled, copying the rest costs more than drawing them: it draws whole
 static const float WholeKept = 0.7;
@@ -358,6 +358,7 @@ void SortRun( uint nRun, uint nThread )
 		if ( nThread == 0 )
 		{
 			gs_Count = 0;
+			gs_IndexCursor = 0;
 			gs_Triangles = 0;
 			gs_Padded = 0;
 			gs_Hole = None;
@@ -374,14 +375,24 @@ void SortRun( uint nRun, uint nThread )
 			uint4 r1 = uint4( meshlets.Load3( nAt + MeshletRecord_Extents ), meshlets.Load( nAt + MeshletRecord_TriangleCount ) );
 			bool bOutside = MeshletOutside( view, asfloat( r0.xyz ), asfloat( r1.xyz ), mTransform, bShadow );
 			if ( !bOutside && bHiZ && MeshletHidden( view, asfloat( r0.xyz ), asfloat( r1.xyz ), mTransform ) )
-				InterlockedAdd( gs_Hidden, r1.w );
+			{
+				uint nHidden = WaveActiveSum( r1.w );
+				if ( WaveIsFirstLane() ) InterlockedAdd( gs_Hidden, nHidden );
+			}
 			else if ( !bOutside )
 			{
-				uint nSlot;
-				InterlockedAdd( gs_Count, 1, nSlot );
-				gs_Kept[nSlot] = r0.w << 8 | ( r1.w & 0xff );
-				InterlockedAdd( gs_Triangles, r1.w );
-				InterlockedAdd( gs_Padded, b32 ? r1.w : r1.w + ( r1.w & 1 ) );
+				uint nFirst = 0;
+				uint nCount = WaveActiveSum( 1u );
+				uint nLane = WavePrefixSum( 1u );
+				uint nSum = WaveActiveSum( r1.w );
+				uint nAligned = WaveActiveSum( b32 ? r1.w : r1.w + ( r1.w & 1 ) );
+				if ( WaveIsFirstLane() )
+				{
+					InterlockedAdd( gs_Count, nCount, nFirst );
+					InterlockedAdd( gs_Triangles, nSum );
+					InterlockedAdd( gs_Padded, nAligned );
+				}
+				gs_Kept[WaveReadLaneFirst( nFirst ) + nLane] = r0.w << 8 | ( r1.w & 0xff );
 			}
 		}
 
@@ -470,33 +481,21 @@ void SortRun( uint nRun, uint nThread )
 			continue;
 		}
 
-		// Each kept meshlet's job: where its triangles go among the kept ones' (an exclusive scan of their padded counts)
-		uint nRunning = 0;
-		for ( uint c = 0; c < nKeptMeshlets; c += 64 )
+		// Meshlets already arrive in arbitrary order. Reserve disjoint triangle ranges per active
+		// wave, using the same padding as the allocation above. The job index stays with its meshlet.
+		for ( uint j = nThread; j < nKeptMeshlets; j += 64 )
 		{
-			uint nKeptAt = c + nThread < nKeptMeshlets ? gs_Kept[c + nThread] : 0;
+			uint nKeptAt = gs_Kept[j];
 			uint nTriangles = nKeptAt & 0xff;
 			uint nValue = b32 ? nTriangles : nTriangles + ( nTriangles & 1 );
-			gs_Scan[nThread] = nValue;
-			GroupMemoryBarrierWithGroupSync();
-			[unroll]
-			for ( uint d = 1; d < 64; d <<= 1 )
-			{
-				uint nAdd = nThread >= d ? gs_Scan[nThread - d] : 0;
-				GroupMemoryBarrierWithGroupSync();
-				gs_Scan[nThread] += nAdd;
-				GroupMemoryBarrierWithGroupSync();
-			}
-
-			if ( c + nThread < nKeptMeshlets )
-			{
-				uint nStartAt = nRunning + gs_Scan[nThread] - nValue;
-				g_MeshletJobs.Store4( 16 + ( nJobs + c + nThread ) * 16, uint4( nAt + nStartAt * 3, vDraw.x + ( nKeptAt >> 8 ) * 3, nTriangles * 3, nPage ) );
-			}
-
-			nRunning += gs_Scan[63];
-			GroupMemoryBarrierWithGroupSync();
+			uint nSize = WaveActiveSum( nValue );
+			uint nOffset = WavePrefixSum( nValue );
+			uint nBase = 0;
+			if ( WaveIsFirstLane() ) InterlockedAdd( gs_IndexCursor, nSize, nBase );
+			uint nStartAt = WaveReadLaneFirst( nBase ) + nOffset;
+			g_MeshletJobs.Store4( 16 + ( nJobs + j ) * 16, uint4( nAt + nStartAt * 3, vDraw.x + ( nKeptAt >> 8 ) * 3, nTriangles * 3, nPage ) );
 		}
+		GroupMemoryBarrierWithGroupSync();
 	}
 }
 #endif // D_SORT
