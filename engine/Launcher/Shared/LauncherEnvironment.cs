@@ -97,7 +97,10 @@ public static class LauncherEnvironment
 
 		// Don't update the user-level FACEPUNCH_ENGINE env var if we're running an exported standalone game!
 #if !SBOX_STANDALONE
-		_ = UpdateEnginePathAsync( GamePath );
+		// A side-by-side checkout must not redirect unrelated projects away from the Steam installation.
+		// The current process and children already have GamePath above.
+		if ( System.Environment.GetEnvironmentVariable( "ROMAVIUM_REGISTER_ENGINE" ) == "1" )
+			_ = UpdateEnginePathAsync( GamePath );
 #endif
 	}
 

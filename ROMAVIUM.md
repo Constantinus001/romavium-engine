@@ -25,6 +25,8 @@ $env:FACEPUNCH_ENGINE = $PWD.Path
 .\sbox-dev.exe -project "D:\Projects\MyGame\MyGame.sbproj" -romavium-low
 ```
 
+The fork sets `FACEPUNCH_ENGINE` for itself and its child processes. Set `ROMAVIUM_REGISTER_ENGINE=1` before launch only if you also want the launcher to change the user-level path for other projects.
+
 The startup log reports the profile, selected Vulkan adapter and device-local memory. The selection describes the adapter already in use. It does not switch GPUs or change the system's display settings.
 
 | Profile | Automatic selection | Override | Background model work | Base model upload budget |
