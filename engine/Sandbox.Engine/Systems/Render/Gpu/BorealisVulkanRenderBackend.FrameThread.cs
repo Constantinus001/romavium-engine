@@ -137,6 +137,7 @@ internal sealed partial class BorealisVulkanRenderBackend
 	readonly List<StagedWrite> staged = new();
 	byte[] stagedBytes = [];
 	int stagedUsed;
+	Rendering.FrameScratch stagedScratch;
 	bool writingStaged;
 
 	/// <summary>Number of main-thread buffer writes staged during rendering.</summary>
@@ -153,7 +154,13 @@ internal sealed partial class BorealisVulkanRenderBackend
 
 	int Stage( ReadOnlySpan<byte> bytes )
 	{
-		if ( stagedUsed + bytes.Length > stagedBytes.Length ) Array.Resize( ref stagedBytes, Math.Max( stagedBytes.Length * 2, Math.Max( 64 << 10, stagedUsed + bytes.Length ) ) );
+		var needed = checked(stagedUsed + bytes.Length);
+		if ( needed > stagedBytes.Length )
+		{
+			var grown = GC.AllocateUninitializedArray<byte>( Math.Max( stagedBytes.Length * 2, Math.Max( 64 << 10, needed ) ) );
+			stagedBytes.AsSpan( 0, stagedUsed ).CopyTo( grown );
+			stagedBytes = grown;
+		}
 		bytes.CopyTo( stagedBytes.AsSpan( stagedUsed ) );
 		var at = stagedUsed;
 		stagedUsed += bytes.Length;
@@ -162,8 +169,32 @@ internal sealed partial class BorealisVulkanRenderBackend
 
 	void StageBufferData( GpuBuffer buffer, ReadOnlySpan<byte> bytes, int offset )
 	{
-		staged.Add( new StagedWrite { Buffer = buffer, Offset = offset, Size = bytes.Length, At = Stage( bytes ) } );
 		BufferWritesStaged++;
+		// Only merge consecutive writes, never across a texture operation, a draw or deferred work.
+		// The most recent write may cover the tail of a previous one or replace it outright.
+		if ( !writingStaged && staged.Count > 0 )
+		{
+			var last = staged[^1];
+			if ( ReferenceEquals( last.Buffer, buffer ) && last.At + last.Size == stagedUsed && offset >= last.Offset )
+			{
+				int relative = offset - last.Offset;
+				if ( relative <= last.Size )
+				{
+					int overlap = Math.Min( bytes.Length, last.Size - relative );
+					bytes[..overlap].CopyTo( stagedBytes.AsSpan( last.At + relative ) );
+					if ( overlap < bytes.Length )
+					{
+						Stage( bytes[overlap..] );
+						last.Size += bytes.Length - overlap;
+						staged[^1] = last;
+					}
+
+					return;
+				}
+			}
+		}
+
+		staged.Add( new StagedWrite { Buffer = buffer, Offset = offset, Size = bytes.Length, At = Stage( bytes ) } );
 	}
 
 	void StageTextureUpdate( Texture texture, ReadOnlySpan<byte> data, int x, int y, int z, int width, int height, int depth )
@@ -248,6 +279,7 @@ internal sealed partial class BorealisVulkanRenderBackend
 			if ( done >= staged.Count )
 			{
 				staged.Clear();
+				stagedScratch.Retire( ref stagedBytes, stagedUsed );
 				stagedUsed = 0;
 			}
 			else staged.RemoveRange( 0, done );
@@ -382,6 +414,7 @@ internal sealed partial class BorealisVulkanRenderBackend
 		if ( started ) frame = aheadFrame;
 
 		if ( staged.Count > 0 ) WriteStaged();
+		else stagedScratch.Retire( ref stagedBytes, 0 );
 		EngineLoop.RenderThreadFrameDone();
 		ReleaseDeferred();
 		FreeModelGeometry();

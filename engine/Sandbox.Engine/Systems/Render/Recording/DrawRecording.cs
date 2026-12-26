@@ -74,6 +74,7 @@ internal sealed unsafe class DrawRecording
 	int bytesUsed;
 	Transform[] transforms = new Transform[8];
 	int transformsUsed;
+	FrameScratch byteScratch, transformScratch;
 
 	// Attribute sets as the calls saw them: a copy each, reused, and the last copy of each set while it hasn't changed
 	readonly List<RenderAttributes> snapshots = new();
@@ -117,6 +118,8 @@ internal sealed unsafe class DrawRecording
 	internal void Clear()
 	{
 		entries.Clear();
+		byteScratch.Retire( ref bytes, bytesUsed );
+		transformScratch.Retire( ref transforms, transformsUsed );
 		bytesUsed = 0;
 
 		// Plain values, as the bytes are: written again before they're read, so nothing to clear (a game drawing models
@@ -131,6 +134,22 @@ internal sealed unsafe class DrawRecording
 		grabbed.Clear();
 		foreach ( var target in returned ) target.Dispose();
 		returned.Clear();
+	}
+
+	// Called for a cleared slot after several seconds without a recording. Keep small allocations
+	// hot for ordinary objects. All replay references and pooled targets were released by Clear.
+	internal void ReleaseIdleStorage()
+	{
+		if ( bytes.Length > 4096 ) bytes = [];
+		if ( transforms.Length > 64 ) transforms = [];
+		byteScratch = transformScratch = default;
+		if ( entries.Capacity > 128 ) entries.Capacity = 0;
+		if ( snapshots.Count > 32 )
+		{
+			snapshots.Clear();
+			snapshots.Capacity = 0;
+			lastCopy.TrimExcess();
+		}
 	}
 
 	/// <summary>A pooled target the drawing gave back: given back to the pool once the replay is done.</summary>

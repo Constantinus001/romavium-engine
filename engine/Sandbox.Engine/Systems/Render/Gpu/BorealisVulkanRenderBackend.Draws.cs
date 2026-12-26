@@ -1,6 +1,7 @@
 using Borealis.Backend;
 using Borealis.Gpu;
 using Borealis.Vulkan;
+using System.Buffers;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -448,7 +449,8 @@ internal sealed partial class BorealisVulkanRenderBackend
 		var census = CensusContext;
 		try
 		{
-			foreach ( var draw in geometry.Draws ) DrawModelDraw( geometry, draw, attributes, instances, arguments, argumentsOffset, transforms, census, kind );
+			foreach ( ref readonly var draw in geometry.Draws.AsSpan() )
+				DrawModelDraw( geometry, draw, attributes, instances, arguments, argumentsOffset, transforms, census, kind );
 		}
 		finally
 		{
@@ -499,8 +501,8 @@ internal sealed partial class BorealisVulkanRenderBackend
 		public LoweredSet Next;
 		public int Version, Backings, Built, ViewDraws;
 		public ulong Frame;
-		public BufferHandle Lent;
-		public bool Transforms, Uncompressed, Pending, Dispatch, Block, Textures, BlockTangent, BlockTransform;
+		public BufferHandle Lent, Transforms;
+		public bool Uncompressed, Pending, Dispatch, Block, Textures, BlockTangent, BlockTransform;
 	}
 
 	// Ways of lowering one engine set kept on it; more lower again over the last
@@ -544,7 +546,7 @@ internal sealed partial class BorealisVulkanRenderBackend
 		for ( var kept = managed.Lowered as LoweredSet; kept is not null; kept = kept.Next )
 		{
 			if ( !ReferenceEquals( kept.Maker, this ) ) continue;
-			if ( kept.Block == hasBlock && kept.Lent == lent && kept.Transforms == transforms.IsValid && kept.Uncompressed == uncompressed && kept.Pending == pending && kept.Dispatch == dispatch )
+			if ( kept.Block == hasBlock && kept.Lent == lent && kept.Transforms.IsValid == transforms.IsValid && kept.Uncompressed == uncompressed && kept.Pending == pending && kept.Dispatch == dispatch )
 			{
 				made = kept;
 				break;
@@ -556,11 +558,28 @@ internal sealed partial class BorealisVulkanRenderBackend
 
 		// Only forward from it: a store read on another thread can be older (RenderAttributes' held copy), with nothing set since.
 		// A draw from buffers adds the tangent frame and transform the block lacks: a block that has other of them lowers it again
-		var blockTangent = block?.Get( UncompressedTangentFrameId ) is not null;
-		var blockTransform = block?.Get( TransformBufferId ) is not null;
+		var blockTangent = pending && block?.Get( UncompressedTangentFrameId ) is not null;
+		var blockTransform = pending && block?.Get( TransformBufferId ) is not null;
 		var full = made is null || made.Backings != backingsVersion || made.Built != made.Set.OwnVersion
 			|| version < made.Version || (version > made.Version && managed.RemovedAt > made.Version)
 			|| (pending && (made.BlockTangent != blockTangent || made.BlockTransform != blockTransform));
+
+		// The same crowd attributes often serve several submeshes or indirect LOD lists. The block
+		// has already been refreshed above. Only the per-list transform stream can differ here.
+		if ( !full && !pending && !dispatch && version == made.Version && ReferenceEquals( made.Set.Under, block )
+			&& (!made.Textures || (made.Frame == frame && made.ViewDraws == viewDraws)) )
+		{
+			if ( transforms.IsValid && transforms != made.Transforms )
+			{
+				made.Set.SetById( TransformBufferId, transforms );
+				made.Transforms = transforms;
+				made.Built = made.Set.OwnVersion;
+			}
+
+			made.Frame = frame;
+			return made.Set;
+		}
+
 		if ( made is null )
 		{
 			if ( count < LoweredPerSet )
@@ -612,7 +631,7 @@ internal sealed partial class BorealisVulkanRenderBackend
 		else if ( !dispatch ) set.SetById( UncompressedTangentFrameId, uncompressed ? 1.0f : 0.0f );
 
 		(made.Version, made.Block, made.BlockTangent, made.BlockTransform, made.Frame, made.Lent, made.Transforms, made.Uncompressed, made.Pending, made.Dispatch, made.ViewDraws, made.Backings, made.Built)
-			= (version, hasBlock, blockTangent, blockTransform, frame, lent, transforms.IsValid, uncompressed, pending, dispatch, viewDraws, backingsVersion, set.OwnVersion);
+			= (version, hasBlock, blockTangent, blockTransform, frame, lent, transforms, uncompressed, pending, dispatch, viewDraws, backingsVersion, set.OwnVersion);
 		return set;
 	}
 
@@ -627,7 +646,8 @@ internal sealed partial class BorealisVulkanRenderBackend
 			Forget( kept );
 			loweredSets[i] = loweredSets[^1];
 			loweredSets.RemoveAt( loweredSets.Count - 1 );
-			spareLowered.Push( kept );
+			// Keep a small hot pool. A one-off import or a crowded scene can retire thousands at once.
+			if ( spareLowered.Count < 256 ) spareLowered.Push( kept );
 		}
 	}
 
@@ -771,6 +791,23 @@ internal sealed partial class BorealisVulkanRenderBackend
 		var q = transform.Rotation;
 		var s = transform.Scale;
 		var p = transform.Position;
+
+		// Upright instances only turn about Z. Keep nonuniform scales and the quaternion formula
+		// intact, including for rotations that aren't exactly unit length.
+		if ( q.x == 0 && q.y == 0 )
+		{
+			float cosine = 1 - 2 * (q.z * q.z);
+			float sine = 2 * (q.w * q.z);
+			return new Rendering.GpuInstanceTransform
+			{
+				Row0 = new Vector4( cosine * s.x, -sine * s.y, 0, p.x ),
+				Row1 = new Vector4( sine * s.x, cosine * s.y, 0, p.y ),
+				Row2 = new Vector4( 0, 0, s.z, p.z ),
+				Alpha = 1.0f,
+				Tint = 0xFFFFFF,
+			};
+		}
+
 		float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
 		float xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z;
 		float wx = q.w * q.x, wy = q.w * q.y, wz = q.w * q.z;
@@ -795,12 +832,36 @@ internal sealed partial class BorealisVulkanRenderBackend
 		var needed = first + count;
 		if ( needed > instanceIdCount )
 		{
+			// A large indirect draw often follows several small LOD lists. Give a crowd room for
+			// 100,000 entries from its first draw, without waiting on a second submission to grow.
+			int minimum = romaviumProfile != RenderProfile.Standard ? 131072 : 65536;
+			int capacity = checked((int)Math.Max( minimum, System.Numerics.BitOperations.RoundUpToPowerOf2( (uint)needed ) ));
+			var next = gpu.CreateBuffer( new BufferInfo { Size = (long)capacity * sizeof( uint ), Usage = BufferUsage.Vertex | BufferUsage.CopyDestination, Name = "Instance ids" } );
+			try
+			{
+				// Enqueue the immutable stream before the draw. WriteBuffer copies into staging before
+				// returning, and the scope orders the transfer before subsequent graphics submissions.
+				using var uploads = gpu.DeferUploads();
+				var values = ArrayPool<uint>.Shared.Rent( capacity );
+				try
+				{
+					for ( int i = 0; i < capacity; i++ ) values[i] = (uint)i;
+					gpu.WriteBuffer<uint>( next, values.AsSpan( 0, capacity ) );
+				}
+				finally
+				{
+					ArrayPool<uint>.Shared.Return( values );
+				}
+			}
+			catch
+			{
+				gpu.Destroy( next );
+				throw;
+			}
+
 			if ( instanceIds.IsValid ) gpu.Destroy( instanceIds );
-			instanceIdCount = (int)Math.Max( 65536, System.Numerics.BitOperations.RoundUpToPowerOf2( (uint)needed ) );
-			instanceIds = gpu.CreateBuffer( new BufferInfo { Size = (long)instanceIdCount * sizeof( uint ), Usage = BufferUsage.Vertex | BufferUsage.CopyDestination, Name = "Instance ids" } );
-			var values = new uint[instanceIdCount];
-			for ( int i = 0; i < values.Length; i++ ) values[i] = (uint)i;
-			gpu.WriteBuffer<uint>( instanceIds, values );
+			instanceIds = next;
+			instanceIdCount = capacity;
 		}
 
 		return (instanceIds, (long)first * sizeof( uint ));

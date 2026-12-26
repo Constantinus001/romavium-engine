@@ -548,7 +548,13 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 	[ConVar( "r_texture_stream_max_resolution", Help = "Largest side of the finest mip streamed textures may hold. -1 for any." )]
 	internal static int TextureMaxResolution { get; set; } = -1;
 
-	void LimitTextureSize() => services.TextureMaxSide = TextureMaxResolution;
+	void LimitTextureSize()
+	{
+		int requested = TextureMaxResolution;
+		// Let close surfaces reach 2K when their projected size warrants it and the pool has room.
+		services.TextureMaxSide = romaviumProfile == RenderProfile.Low && (requested <= 0 || requested > 2048)
+			? 2048 : requested;
+	}
 
 	float mipBias;
 	ulong mipBiasFrame;
@@ -3749,20 +3755,33 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 		DropStaleUploads();
 		if ( uploads is null ) BeginUploads();
 
-		// A second write to a buffer waits for the first, in case they overlap
-		if ( !written.Add( handle ) )
+		// Streaming terrain and instance buffers are often written in consecutive, disjoint pieces.
+		// Track a conservative half-open envelope since the last transfer barrier. Gaps inside
+		// the envelope may cost an extra barrier, but no overlapping write can bypass it.
+		long end = (long)offset + bytes.Length;
+		var first = offset;
+		if ( written.TryGetValue( handle, out var previous ) )
 		{
-			uploads.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.Transfer, MemoryAccess.TransferWrite );
-			written.Clear();
-			written.Add( handle );
+			if ( offset < previous.End && end > previous.First )
+			{
+				uploads.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.Transfer, MemoryAccess.TransferWrite );
+				written.Clear();
+			}
+			else
+			{
+				first = Math.Min( first, previous.First );
+				end = Math.Max( end, previous.End );
+			}
 		}
+
+		written[handle] = (first, end);
 
 		uploads.UpdateBuffer( handle, bytes, offset );
 		UploadsRecorded++;
 	}
 
 	GpuCommandList uploads;
-	readonly HashSet<BufferHandle> written = new();
+	readonly Dictionary<BufferHandle, (int First, long End)> written = new();
 
 	/// <summary>Buffer writes recorded outside blocks, for tests.</summary>
 	public int UploadsRecorded { get; private set; }

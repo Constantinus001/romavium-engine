@@ -66,7 +66,7 @@ internal sealed partial class BorealisVulkanRenderBackend
 		var uploads = UploadList();
 		uploads.Barrier( PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead | MemoryAccess.MemoryWrite );
 		written.Clear();
-		written.Add( destination );
+		written[destination] = (0, long.MaxValue);
 		return uploads;
 	}
 

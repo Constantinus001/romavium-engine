@@ -76,6 +76,7 @@ internal static class GameDrawExtract
 		public bool Overlay;
 		public readonly DrawRecording Recording = new();
 		public long RecordedFrame = -1;
+		public long ReleaseStorageAt = -1;
 		public ViewFacts Facts;
 
 		/// <summary>
@@ -330,8 +331,16 @@ internal static class GameDrawExtract
 			{
 				foreach ( var slot in slots.List )
 				{
-					if ( slot.RecordedFrame < 0 ) continue;
+					if ( slot.RecordedFrame < 0 )
+					{
+						// Main camera slots may outlive a hidden object indefinitely. No Clear calls occur
+						// while it is invisible, so the normal scratch retirement cannot age its storage.
+						if ( slot.ReleaseStorageAt == frame ) slot.Recording.ReleaseIdleStorage();
+						continue;
+					}
+
 					slot.Recording.Clear();
+					slot.ReleaseStorageAt = frame + FrameScratch.QuietUses;
 					slot.RecordedFrame = -1;
 				}
 			}

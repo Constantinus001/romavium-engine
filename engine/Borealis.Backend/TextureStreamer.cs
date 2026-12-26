@@ -132,6 +132,10 @@ internal sealed class StreamedTexture
 	/// <summary>The streamer's frame it was last asked for in.</summary>
 	public uint LastAsked { get; set; }
 
+	// Largest request during LastAsked, independent of the longer mip retention windows.
+	internal int RequestedSide;
+	internal int GrowthPriority;
+
 	/// <summary>When it was last asked for (or added), in <see cref="System.Diagnostics.Stopwatch"/> ticks.</summary>
 	public long LastAskedTime { get; set; }
 
@@ -225,6 +229,10 @@ internal sealed class MaterialAsks
 	{
 		if ( Volatile.Read( ref textures ).Length == 0 ) return;
 
+		// Unknown coverage is common in custom draws. Apply the fallback before combining requests
+		// so it cannot hide a larger measured request for the same material in this frame.
+		if ( size == TextureSizes.All && streamer.PreferVisibleDetail ) size = 1024;
+
 		var frame = streamer.Frame;
 		while ( true )
 		{
@@ -288,6 +296,9 @@ internal sealed class TextureStreamer
 
 	/// <summary>Frames in each of the two windows asks are kept over.</summary>
 	public int WindowFrames { get; set; } = 60;
+
+	/// <summary>Prefer the largest visible texel deficits in a constrained pool. Set before streaming begins.</summary>
+	internal bool PreferVisibleDetail { get; set; }
 
 	/// <summary>Builds in flight at once.</summary>
 	public int MaxBuilds { get; set; } = 16;
@@ -474,6 +485,8 @@ internal sealed class TextureStreamer
 					texture.Asked = top;
 					touched.Add( texture );
 				}
+				if ( PreferVisibleDetail )
+					texture.RequestedSide = texture.LastAsked == now ? Math.Max( texture.RequestedSide, size ) : size;
 				texture.LastAsked = now;
 				texture.LastAskedTime = updateTime;
 				if ( top <= texture.ResidentTop ) texture.LastNeededTime = updateTime;
@@ -1363,7 +1376,8 @@ internal sealed class TextureStreamer
 			var aSpare = a.ResidentTop < a.Wanted;
 			var bSpare = b.ResidentTop < b.Wanted;
 			if ( aSpare != bSpare ) return aSpare ? -1 : 1;
-			return a.LastAsked.CompareTo( b.LastAsked );
+			var age = a.LastAsked.CompareTo( b.LastAsked );
+			return age != 0 ? age : a.RequestedSide.CompareTo( b.RequestedSide );
 		} );
 
 		foreach ( var texture in candidates )
@@ -1375,6 +1389,18 @@ internal sealed class TextureStreamer
 			StartBuild( texture, top, bytes );
 			GivenBack++;
 		}
+	}
+
+	// Prioritize the detail missing on screen now. An old close-up can still be in the retention
+	// window when a camera zooms out, so use only recent demand for ranking. Leave actual allocation
+	// to FinestAffordable, including its partial upgrades and required replacement headroom.
+	static int VisibleShortfall( StreamedTexture texture, uint now )
+	{
+		if ( texture.Pinned ) return int.MaxValue;
+		if ( now - texture.LastAsked > 2 ) return 0;
+
+		var target = Math.Min( texture.RequestedSide, texture.MaxSide >> texture.Reachable );
+		return Math.Max( 0, target - (texture.MaxSide >> texture.ResidentTop) );
 	}
 
 	// Builds for textures that want finer mips than they hold, largest shortfall first, while there's room above the margin
@@ -1398,11 +1424,13 @@ internal sealed class TextureStreamer
 
 		// What still wants finer mips than it holds and isn't being built; the rest leave the set until they're touched again
 		var still = 0;
+		var now = Frame;
 		for ( int i = 0; i < growable.Count; i++ )
 		{
 			var texture = growable[i];
 			if ( !texture.Forgotten && texture.Building is null && texture.Reachable < texture.ResidentTop )
 			{
+				if ( PreferVisibleDetail ) texture.GrowthPriority = VisibleShortfall( texture, now );
 				growable[still++] = texture;
 				candidates.Add( texture );
 			}
@@ -1420,6 +1448,8 @@ internal sealed class TextureStreamer
 		{
 			candidates.Sort( static ( a, b ) =>
 			{
+				var priority = b.GrowthPriority.CompareTo( a.GrowthPriority );
+				if ( priority != 0 ) return priority;
 				var shortfall = (b.ResidentTop - b.Reachable).CompareTo( a.ResidentTop - a.Reachable );
 				return shortfall != 0 ? shortfall : b.LastAsked.CompareTo( a.LastAsked );
 			} );
