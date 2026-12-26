@@ -17,6 +17,21 @@ The environment setting selects the framework-dependent desktop launcher for Dev
 
 ## Choose a graphics profile
 
+### Profile individual custom renderers
+
+Add `-time-custom-draws` to the fork editor command line for diagnostic runs.
+With the game playing, run `sbox-cli --call perf_gpu` in the desired view.
+The GPU tree includes the custom object type below its render pass, so the
+depth and colour costs of the same object can be read separately. Multiple
+objects of the same type can share a label. The names come from the managed
+objects and require no project changes.
+
+This option drains pending draws and ends rendering at timing boundaries
+when pass timings are active. Those boundaries can change batching and GPU
+time. Restart without the switch for frame-rate comparisons.
+
+### Launch the editor
+
 Run the fork's editor from its own game directory with Steam running. Replace the example path with your project. Omit the final switch for automatic selection. The same switches work with the fork's game host.
 
 ```powershell

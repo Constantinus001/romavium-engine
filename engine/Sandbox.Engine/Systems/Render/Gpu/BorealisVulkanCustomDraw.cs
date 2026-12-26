@@ -26,6 +26,9 @@ internal static class BorealisVulkanCustomDraw
 	/// </summary>
 	internal static bool PreparesRuns = !Environment.GetCommandLineArgs().Contains( "-no-run-prepare", StringComparer.OrdinalIgnoreCase );
 
+	// Diagnostic only. Isolating each custom renderer splits batches and can change frame time.
+	static readonly bool TimeCustomDraws = Environment.GetCommandLineArgs().Contains( "-time-custom-draws", StringComparer.OrdinalIgnoreCase );
+
 	/// <summary>Let go of the frame custom objects draw in and its stage textures, at shutdown (before the engine's leak check).</summary>
 	internal static void Shutdown()
 	{
@@ -178,12 +181,34 @@ internal static class BorealisVulkanCustomDraw
 			{
 				using var scope = new Graphics.AttributeScope( attributes );
 				view.Bind();
-				source.RenderInternal();
+				if ( TimeCustomDraws && backend.ScopeTimer is { ListsOnly: false } )
+					DrawTimed( backend, source );
+				else
+					source.RenderInternal();
 			}
 			finally
 			{
 				attributes.Managed.EndRefill();
 			}
+		}
+	}
+
+	static void DrawTimed( BorealisVulkanRenderBackend backend, SceneCustomObject source )
+	{
+		// The queue normally drains at the block boundary. Keep its work inside this
+		// object's timestamps, and end rendering so Nvidia can resolve both boundaries.
+		backend.FlushGameDraws();
+		backend.Context.Finish();
+		var timing = backend.BeginTimed( source.GetType().Name );
+		try
+		{
+			source.RenderInternal();
+		}
+		finally
+		{
+			backend.FlushGameDraws();
+			backend.Context.Finish();
+			backend.EndTimed( timing );
 		}
 	}
 
