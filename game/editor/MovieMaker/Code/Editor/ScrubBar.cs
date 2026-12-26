@@ -137,6 +137,32 @@ public class ScrubBar : BackgroundItem, ISnapSource, IMovieItem
 
 		menu.AddHeading( "Preview Loop" );
 
+		// Snapshot the selection before the menu takes focus. Include lead-in and follow-through
+		// even for a single selected key. Use the existing preview range so Clear still works.
+		if ( Session.EditMode is KeyframeEditMode keys && Session.IsEditorScene && Session.FrameRate > 0 )
+		{
+			MovieTime? first = null, last = null;
+			foreach ( var key in keys.SelectedKeyframes )
+			{
+				first = MovieTime.Min( first ?? key.Time, key.Time );
+				last = MovieTime.Max( last ?? key.Time, key.Time );
+			}
+
+			if ( first is { } start && last is { } end )
+			{
+				var padding = MovieTime.FromFrames( 6, Session.FrameRate );
+				var from = MovieTime.Max( MovieTime.Zero, start - padding );
+				var to = MovieTime.Min( Session.Duration, end + padding );
+				menu.AddOption( "Loop Selected Keys (±6 frames)", "repeat", () =>
+				{
+					if ( Session.IsRecording || !Session.IsEditorScene || from >= to ) return;
+					Session.LoopTimeRange = (from, to);
+					Session.PlayheadTime = from;
+					if ( Session.TimeScale > 0 ) Session.IsPlaying = true;
+				} ).Enabled = !Session.IsRecording && from < to;
+			}
+		}
+
 		menu.AddOption( "Set Start", "start", () =>
 		{
 			Session.LoopTimeRange = Session.LoopTimeRange is not { } range || range.End <= time

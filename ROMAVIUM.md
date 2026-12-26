@@ -65,6 +65,14 @@ The counts above describe work in the code. Actual frame time depends on the sce
 - The standard GPU-driven scene and meshlet cullers reserve output ranges per active GPU wave. These passes handle engine geometry. A game's custom indirect compute culler still controls its own soldiers.
 - The optional upstream `-instance-cull` path for eligible direct instances uses eight visibility masks per 256 inputs and keeps input order. It is separate from indirect crowd draws.
 
+## Editing animation in Movie Maker
+
+In an editor scene, use the chevrons beside Play to pause and step to the previous or next frame at the project's frame rate. Stepping is disabled during recording.
+
+In Keyframe Editor, select one or more keys, then right-click the timeline ruler and choose **Loop Selected Keys (±6 frames)**. The preview spans the earliest through the latest selected key, padded by six frames at both ends and clipped to the movie. The current playback speed is preserved. A speed of zero leaves the preview stationary. Right-click the ruler and choose **Clear** to remove the loop.
+
+This replaces the existing preview range. Movie Maker also uses that range for video export, so clear it before exporting the full animation. The controls do not retime or overwrite the keys.
+
 ## Editor memory
 
 The decoded preview cache targets 64 MiB and 512 entries. It can keep one larger preview. Shared icons, active widgets, native copies and on-disk PNGs are outside this estimate. The thumbnail queue reuses nodes, finishes pending file requests on removal or shutdown, and drops stale asset path mappings on rename. Large render scratch arrays shrink after 240 low-use retirements. Inactive recording slots release large storage after 240 unused extracts.

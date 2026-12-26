@@ -38,12 +38,36 @@ public sealed class TimelinePanel : MovieEditorPanel
 		playPauseGroup.AddToggle( recordDisplay, () => session.IsRecording, x => session.IsRecording = x )
 			.ForegroundActive = Theme.Red;
 
+		bool CanStep() => session.IsEditorScene && !session.IsRecording && session.FrameRate > 0;
+
+		void StepFrame( bool forward )
+		{
+			if ( !CanStep() ) return;
+			session.IsPlaying = false;
+			var at = session.PlayheadTime;
+			int rate = session.FrameRate;
+			int frame = at.GetFrameIndex( rate );
+			// FromFrames rounds down to a tick. Correct for rates that don't divide the tick rate.
+			if ( MovieTime.FromFrames( frame + 1, rate ) <= at ) frame++;
+			if ( forward ) frame++;
+			else if ( MovieTime.FromFrames( frame, rate ) == at && frame > 0 ) frame--;
+			session.PlayheadTime = MovieTime.Min( MovieTime.FromFrames( frame, rate ), session.Duration );
+		}
+
+		playPauseGroup.AddAction( new ToolBarItemDisplay( "Previous Frame", "chevron_left",
+			"Pause and inspect the previous frame.", Background: false ),
+			() => StepFrame( false ), () => CanStep() && session.PlayheadTime > MovieTime.Zero );
+
 		var playDisplay = new ToolBarItemDisplay( "Toggle Play", "play_arrow",
 			"Start or stop playback.",
 			ShortcutIdentifier: "timeline.playtoggle",
 			Background: false );
 
 		playPauseGroup.AddToggle( playDisplay, () => session.IsPlaying, x => session.IsPlaying = x );
+
+		playPauseGroup.AddAction( new ToolBarItemDisplay( "Next Frame", "chevron_right",
+			"Pause and inspect the next frame.", Background: false ),
+			() => StepFrame( true ), () => CanStep() && session.PlayheadTime < session.Duration );
 
 		var navToEndDisplay = new ToolBarItemDisplay( "Navigate to End", "last_page",
 			"Move the playhead to the end of the movie.",
