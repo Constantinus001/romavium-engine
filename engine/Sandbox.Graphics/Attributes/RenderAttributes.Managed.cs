@@ -353,9 +353,17 @@ internal sealed class ManagedRenderAttributes
 	/// </summary>
 	public int RemovedAt => Reading.RemovedAt;
 
+	// Rebinding an unchanged value need not split the store while the last frame
+	// is rendering. A queued reader or refill still observes every write.
+	Store ForComparison( out bool deferred )
+	{
+		deferred = BeforeWrite is null && !QueuedRead && !current.Refilling;
+		return deferred ? current : Writing();
+	}
+
 	public void Set( StringToken k, params ReadOnlySpan<float> value )
 	{
-		var store = Writing();
+		var store = ForComparison( out bool deferred );
 		// The same numbers again change nothing, so a reader that keeps what it made from the set at a version finds it still good
 		if ( store.Values.TryGetValue( k.Value, out var held ) && held.IntegerBits is null && IsFloats( held.Value ) && Unsafe.As<float[]>( held.Value ).AsSpan().SequenceEqual( value ) )
 		{
@@ -363,6 +371,7 @@ internal sealed class ManagedRenderAttributes
 			return;
 		}
 
+		if ( deferred ) store = Writing();
 		var array = store.Array<float>( k.Value, value.Length );
 		value.CopyTo( array );
 		store.Put( k.Value, array, ++store.Version );
@@ -376,13 +385,14 @@ internal sealed class ManagedRenderAttributes
 
 	void SetInteger( StringToken k, uint bits, float projection )
 	{
-		var store = Writing();
+		var store = ForComparison( out bool deferred );
 		if ( store.Values.TryGetValue( k.Value, out var held ) && held.IntegerBits == bits && Unsafe.As<float[]>( held.Value )[0] == projection )
 		{
 			store.Again( k.Value );
 			return;
 		}
 
+		if ( deferred ) store = Writing();
 		var array = store.Array<float>( k.Value, 1 );
 		array[0] = projection;
 		store.Put( k.Value, array, ++store.Version, bits );
@@ -446,8 +456,7 @@ internal sealed class ManagedRenderAttributes
 		// Per-frame scene bindings often repeat the same texture. Compare before
 		// the first write can copy the entire attribute store for the next frame.
 		var value = new TextureValue( texture, mip );
-		bool compareFirst = BeforeWrite is null && !QueuedRead && !current.Refilling;
-		var store = compareFirst ? current : Writing();
+		var store = ForComparison( out bool compareFirst );
 		if ( store.Values.TryGetValue( k.Value, out var existing ) && existing.Value is TextureValue old && old == value )
 		{
 			store.Again( k.Value );
@@ -480,8 +489,7 @@ internal sealed class ManagedRenderAttributes
 	{
 		// Identical buffer handles leave queued draws and the previous frame's
 		// snapshot intact. Arrays may have changed in place and always take the write path.
-		bool compareFirst = BeforeWrite is null && !QueuedRead && !current.Refilling;
-		var store = compareFirst ? current : Writing();
+		var store = ForComparison( out bool compareFirst );
 		if ( value is not null and not Array && store.Values.TryGetValue( k.Value, out var existing ) && ReferenceEquals( existing.Value, value ) )
 		{
 			store.Again( k.Value );
@@ -620,13 +628,14 @@ internal sealed class ManagedRenderAttributes
 
 	public void SetCombo( StringToken k, int value )
 	{
-		var store = Writing();
+		var store = ForComparison( out bool deferred );
 		if ( store.Combos.TryGetValue( k.Value, out var held ) && held.Value == value )
 		{
 			store.ComboAgain( k.Value );
 			return;
 		}
 
+		if ( deferred ) store = Writing();
 		store.PutCombo( k.Value, value, ++store.Version );
 	}
 
