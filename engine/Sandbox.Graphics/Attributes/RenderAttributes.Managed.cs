@@ -443,14 +443,18 @@ internal sealed class ManagedRenderAttributes
 			return;
 		}
 
-		var store = Writing();
+		// Per-frame scene bindings often repeat the same texture. Compare before
+		// the first write can copy the entire attribute store for the next frame.
 		var value = new TextureValue( texture, mip );
-		if ( store.Values.TryGetValue( k.Value, out var current ) && current.Value is TextureValue now && now == value )
+		bool compareFirst = BeforeWrite is null && !QueuedRead && !current.Refilling;
+		var store = compareFirst ? current : Writing();
+		if ( store.Values.TryGetValue( k.Value, out var existing ) && existing.Value is TextureValue old && old == value )
 		{
 			store.Again( k.Value );
 			return;
 		}
 
+		if ( compareFirst ) store = Writing();
 		var boxed = mip < 0 ? WholeTextures.GetValue( texture, static t => new TextureValue( t, -1 ) ) : MipValue( texture, mip );
 
 		store.Put( k.Value, boxed, ++store.Version );
@@ -474,14 +478,17 @@ internal sealed class ManagedRenderAttributes
 
 	public void SetObject( StringToken k, object value )
 	{
-		var store = Writing();
-		// The same object again (not an array or bytes, which their owner may have changed in place) changes nothing
-		if ( value is not null and not Array && store.Values.TryGetValue( k.Value, out var held ) && ReferenceEquals( held.Value, value ) )
+		// Identical buffer handles leave queued draws and the previous frame's
+		// snapshot intact. Arrays may have changed in place and always take the write path.
+		bool compareFirst = BeforeWrite is null && !QueuedRead && !current.Refilling;
+		var store = compareFirst ? current : Writing();
+		if ( value is not null and not Array && store.Values.TryGetValue( k.Value, out var existing ) && ReferenceEquals( existing.Value, value ) )
 		{
 			store.Again( k.Value );
 			return;
 		}
 
+		if ( compareFirst ) store = Writing();
 		if ( value is null )
 		{
 			if ( store.Values.Remove( k.Value, out var old ) )
