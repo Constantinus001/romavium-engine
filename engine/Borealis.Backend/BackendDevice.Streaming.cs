@@ -530,6 +530,8 @@ public sealed partial class BackendDevice
 
 	readonly Dictionary<RenderMesh, ModelLife> modelLives = new( ReferenceEqualityComparer.Instance );
 	readonly List<ModelLife> unheldModels = new();
+	// Earliest release time, independent of changes to ModelGraceSeconds. Writers hold modelLives.
+	long oldestRelease = long.MaxValue;
 	readonly List<RenderMesh> freeing = new();
 	HashSet<string> freedPaths;
 	List<string> warnings;
@@ -567,6 +569,7 @@ public sealed partial class BackendDevice
 		life.ReleasedAt = Stopwatch.GetTimestamp();
 		life.ReleasedFrame = (long)Gpu.FrameNumber;
 		if ( life.Queued ) return;
+		if ( life.ReleasedAt < oldestRelease ) Volatile.Write( ref oldestRelease, life.ReleasedAt );
 		life.Queued = true;
 		unheldModels.Add( life );
 	}
@@ -598,25 +601,35 @@ public sealed partial class BackendDevice
 	/// </summary>
 	void FreeUnheldModels()
 	{
-		if ( unheldModels.Count > 0 )
+		// Traveling between regions releases models in bursts. Skip the lock and walk during
+		// the grace period. A model acquired again can stay queued until its old deadline.
+		var first = Volatile.Read( ref oldestRelease );
+		var due = first == long.MaxValue ? long.MinValue : Stopwatch.GetTimestamp() - (long)(ModelGraceSeconds * Stopwatch.Frequency);
+		if ( first <= due )
 		{
-			var due = Stopwatch.GetTimestamp() - (long)(ModelGraceSeconds * Stopwatch.Frequency);
 			lock ( modelLives )
 			{
+				long next = long.MaxValue;
 				for ( int i = unheldModels.Count - 1; i >= 0; i-- )
 				{
 					var life = unheldModels[i];
 					if ( life.Holders > 0 || life.Pinned )
 					{
 						life.Queued = false;
-						unheldModels.RemoveAt( i );
+						unheldModels[i] = unheldModels[^1];
+						unheldModels.RemoveAt( unheldModels.Count - 1 );
 						continue;
 					}
 
-					if ( life.ReleasedAt > due ) continue;
+					if ( life.ReleasedAt > due )
+					{
+						next = Math.Min( next, life.ReleasedAt );
+						continue;
+					}
 					if ( life.Model is { } drawn && drawn.LastUsedFrame > life.ReleasedFrame )
 					{
 						life.ReleasedAt = Stopwatch.GetTimestamp();
+						next = Math.Min( next, life.ReleasedAt );
 						life.ReleasedFrame = (long)Gpu.FrameNumber;
 						ModelsDrawnUnheld++;
 						if ( !life.Reported ) (warnings ??= new()).Add( drawn.Name );
@@ -625,7 +638,8 @@ public sealed partial class BackendDevice
 					}
 
 					life.Queued = false;
-					unheldModels.RemoveAt( i );
+					unheldModels[i] = unheldModels[^1];
+					unheldModels.RemoveAt( unheldModels.Count - 1 );
 					modelLives.Remove( life.Mesh );
 					freeing.Add( life.Mesh );
 					if ( life.Key.Path is not null )
@@ -635,6 +649,7 @@ public sealed partial class BackendDevice
 						(freedPaths ??= new( StringComparer.OrdinalIgnoreCase )).Add( life.Key.Path );
 					}
 				}
+				Volatile.Write( ref oldestRelease, next );
 			}
 
 			// A freed model's file (its vertices and indices as read) goes too, unless another of its mesh group sets is still made

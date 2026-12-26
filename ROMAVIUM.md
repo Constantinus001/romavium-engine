@@ -44,6 +44,17 @@ Choose one switch. If combined, Standard wins, then Low, then Laptop. Budgets sp
 - When demand exceeds the pool, the streamer prioritizes recent visible detail missing from the currently loaded texture. Unused high-detail mips become eligible to return after eight seconds. Pinned resources keep their existing behavior.
 - The default Low streaming pool targets one quarter of device-local memory, capped at 1024 MiB, or 512 MiB if the heap size is unknown. An explicit `-borealisvulkan-texturebudget` in MiB takes precedence. This budget covers streamed textures only. Other allocations and shared system memory still matter.
 
+## Shared streaming costs
+
+These changes apply to editor views and game scenes on all profiles. They leave the graphics and texture budgets above intact.
+
+- For more than 16 streamed textures, idle checks share the work across 16 frames. For a stable set of 16,000 textures the idle pass checks 1,000 per frame instead of all 16,000 on one frame. The timeout is unchanged. Which frame releases a particular unused mip can change. Memory pressure still triggers a separate immediate eviction pass.
+- The streamer calculates the requested mip from the texture and request sizes, with an adjustment for non-power-of-two sizes. Full upload queues skip sorting when no new build can start.
+- Unloading a scene compacts disposed textures in one pass and drops their pending growth references even when the memory budget prevents new uploads.
+- Models awaiting disposal keep their existing grace period. The renderer skips walking the release queue until the earliest possible expiry, then rechecks holders, pins and recent draws.
+
+The counts above describe work in the code. Actual frame time depends on the scene, storage and GPU. Window rollover and changes to the texture size cap can still scan the full list.
+
 ## Rendering large armies
 
 100,000 soldiers is a design target. The engine does not create a battle or simulate combat. Use a game-side population model, compact state buffers, and separate near, middle and far lists. Keep nearby characters detailed and use lower-cost meshes at distance. Build visible lists and indirect arguments on the GPU, then use `Graphics.DrawModelInstancedIndirect` with a transform buffer per list. Keep the transform capacity large enough for the largest list and clamp the written count to that capacity. Avoid per-frame readback.

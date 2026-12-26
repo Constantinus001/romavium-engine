@@ -4,6 +4,7 @@ using Borealis.Content;
 using Borealis.Source2.Materials;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -192,9 +193,11 @@ internal sealed class StreamedTexture
 	public int TopFor( int size )
 	{
 		if ( size <= 0 ) return TailTop;
-		var top = 0;
-		while ( top < TailTop && (MaxSide >> (top + 1)) >= size ) top++;
-		return top;
+		if ( size >= MaxSide || TailTop == 0 ) return 0;
+		// The bit-length difference is exact or one too large for a non-power-of-two side.
+		int top = BitOperations.Log2( (uint)MaxSide ) - BitOperations.Log2( (uint)size );
+		if ( (MaxSide >> top) < size ) top--;
+		return Math.Min( top, TailTop );
 	}
 }
 
@@ -508,17 +511,33 @@ internal sealed class TextureStreamer
 		Start();
 	}
 
-	/// <summary>Frames between looks for textures idle for <see cref="IdleSeconds"/>: a look walks every streamed texture.</summary>
+	// Sweep the list in slices so a large scene does not pay for every idle check on one frame.
 	const uint IdleCheckFrames = 16;
+	int idleCursor, idleRemainder;
 
 	// Textures unasked for IdleSeconds back to their tail, and those asked only for coarser mips than they hold for as long
-	// back to what's asked, a few builds at a time, looked for every IdleCheckFrames frames
+	// back to what's asked. Keep small lists on their original cadence.
 	void GiveBackIdle( uint frame, long now )
 	{
-		if ( IdleSeconds <= 0 || frame % IdleCheckFrames != 0 ) return;
-		var idle = (long)(IdleSeconds * System.Diagnostics.Stopwatch.Frequency);
-		foreach ( var texture in textures )
+		if ( IdleSeconds <= 0 || textures.Count == 0 ) return;
+		int slice = textures.Count;
+		if ( slice <= IdleCheckFrames )
 		{
+			if ( frame % IdleCheckFrames != 0 ) return;
+		}
+		else
+		{
+			// Carry the fractional work so even non-divisible counts get one sweep per 16 frames.
+			idleRemainder += slice;
+			slice = idleRemainder / (int)IdleCheckFrames;
+			idleRemainder %= (int)IdleCheckFrames;
+		}
+
+		var idle = (long)(IdleSeconds * System.Diagnostics.Stopwatch.Frequency);
+		for ( int i = 0; i < slice; i++ )
+		{
+			if ( idleCursor >= textures.Count ) idleCursor = 0;
+			var texture = textures[idleCursor++];
 			if ( texture.Pinned ) continue;
 			if ( now - texture.LastAskedTime < idle )
 			{
@@ -753,14 +772,27 @@ internal sealed class TextureStreamer
 		disposedSeen = disposed;
 		ForgetScans++;
 		kept.RemoveAll( static texture => !texture.IsValid );
-		for ( int i = textures.Count - 1; i >= 0; i-- )
+		// Compact once on map unload instead of shifting the suffix for every removed texture.
+		int live = 0, nextIdle = 0;
+		for ( int i = 0; i < textures.Count; i++ )
 		{
 			var texture = textures[i];
-			if ( texture.Texture.IsValid ) continue;
+			if ( texture.Texture.IsValid )
+			{
+				if ( live != i ) textures[live] = texture;
+				live++;
+				if ( i < idleCursor ) nextIdle++;
+				continue;
+			}
 			ResidentBytes -= texture.ResidentBytes;
 			texture.Forgotten = true;
-			textures.RemoveAt( i );
 		}
+
+		if ( live == textures.Count ) return;
+		textures.RemoveRange( live, textures.Count - live );
+		idleCursor = nextIdle;
+		// Growth can stay suspended under memory pressure. Release its stale references now.
+		growable.RemoveAll( static texture => texture.Forgotten );
 	}
 
 	/// <summary>A new image of a texture's mips from <see cref="Top"/>: read on a worker, then made and uploaded over frames, then swapped in.</summary>
@@ -1360,7 +1392,7 @@ internal sealed class TextureStreamer
 	// Give back mips from textures this window hasn't asked for first, then from those with spare mips.
 	void GiveBack()
 	{
-		if ( available >= 0 ) return;
+		if ( available >= 0 || builds.Count >= BuildsAtOnce ) return;
 
 		candidates.Clear();
 		foreach ( var texture in textures )
@@ -1446,17 +1478,17 @@ internal sealed class TextureStreamer
 		var waiting = 0;
 		if ( candidates.Count > 0 )
 		{
-			candidates.Sort( static ( a, b ) =>
-			{
-				var priority = b.GrowthPriority.CompareTo( a.GrowthPriority );
-				if ( priority != 0 ) return priority;
-				var shortfall = (b.ResidentTop - b.Reachable).CompareTo( a.ResidentTop - a.Reachable );
-				return shortfall != 0 ? shortfall : b.LastAsked.CompareTo( a.LastAsked );
-			} );
-
-			// Mips read or waiting to be written
+			// A full read queue cannot admit anything. Keep the waiting count, but skip the sort.
 			long ahead = 0;
 			foreach ( var build in builds ) ahead += build.Bytes;
+			if ( builds.Count < BuildsAtOnce && (builds.Count == 0 || ahead < UploadBytes * FramesAhead) )
+				candidates.Sort( static ( a, b ) =>
+				{
+					var priority = b.GrowthPriority.CompareTo( a.GrowthPriority );
+					if ( priority != 0 ) return priority;
+					var shortfall = (b.ResidentTop - b.Reachable).CompareTo( a.ResidentTop - a.Reachable );
+					return shortfall != 0 ? shortfall : b.LastAsked.CompareTo( a.LastAsked );
+				} );
 
 			waiting = AdmitGrowth( candidates, ref videoGrow, ref budgetGrow, builds.Count, BuildsAtOnce, ref ahead, UploadBytes * FramesAhead, admitted );
 			foreach ( var (texture, top, bytes) in admitted ) StartBuild( texture, top, bytes );
