@@ -30,6 +30,21 @@ This option drains pending draws and ends rendering at timing boundaries
 when pass timings are active. Those boundaries can change batching and GPU
 time. Restart without the switch for frame-rate comparisons.
 
+### Compare direct and GPU-driven instancing
+
+Set `r_borealis_direct_instances FieldDraw` in the developer console to use
+direct indexed instancing for transform arrays submitted by Romavium's
+secondary troop renderer. The value matches a custom object's short type
+name. All instances, geometry and materials still go through the graphics
+device. Count-only draws and indirect draws keep their existing paths.
+The setting is unsaved and defaults to an empty string. Clear it with
+`r_borealis_direct_instances ""` after comparison.
+
+Allow time for pipeline creation after switching. Compare GPU time and wall
+time in the same view with the same troop mix. Direct instancing may trade
+lower vertex processing cost for more CPU submissions. Check the rendered
+scene and the number of submitted troops before adopting a change.
+
 ### Launch the editor
 
 Run the fork's editor from its own game directory with Steam running. Replace the example path with your project. Omit the final switch for automatic selection. The same switches work with the fork's game host.

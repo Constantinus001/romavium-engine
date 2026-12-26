@@ -22,6 +22,8 @@ internal sealed partial class BorealisVulkanRenderBackend
 	/// </summary>
 	internal static bool GameDrawsGpuDriven = true;
 
+	internal bool DirectInstanceDraws;
+
 	/// <summary>Game draws drawn GPU-driven, left CPU-driven by the device, and the calls they went in, since these were zeroed (tests, diagnostics).</summary>
 	internal int GameDrawsQueued, GameDrawsLeft, GameDrawFlushes;
 
@@ -161,6 +163,12 @@ internal sealed partial class BorealisVulkanRenderBackend
 	{
 		if ( geometry.Mesh is null ) return "game draw: a model made in code (read back)";
 		if ( !GameDrawsGpuDriven ) return "game draw: CPU-driven by choice";
+		if ( DirectInstanceDraws && count == 0 && !transforms.IsEmpty )
+		{
+			// Previous objects in the same block may still have queued draws.
+			if ( queuedCount > 0 && !flushingGameDraws ) FlushGameDraws();
+			return "game draw: direct instancing by choice";
+		}
 		if ( GameDraws is not { } sink || list is null || flushingGameDraws ) return "game draw: a model outside a custom object's block";
 		if ( !sink.Context.GpuDriven ) return "game draw: the frame doesn't draw GPU-driven";
 		if ( GameDrawStateMismatch( sink ) is { } mismatch ) return mismatch;
