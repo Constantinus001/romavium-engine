@@ -6,9 +6,69 @@ namespace Editor;
 
 static class AssetThumbnail
 {
+	// Bound decoded previews by both pixel storage and count. The list never owns an Asset,
+	// and dropping an entry does not dispose a pixmap that Qt or a preview widget still uses.
+	const long PreviewBudget = 64L << 20;
+	const int MaxPreviews = 512;
+	static readonly LinkedList<Preview> recent = new();
+	static long previewBytes;
+
+	internal sealed class Preview
+	{
+		LinkedListNode<Preview> node;
+		readonly long bytes;
+		internal Pixmap Pixels { get; private set; }
+
+		internal Preview( Pixmap pixels )
+		{
+			Pixels = pixels;
+			bytes = pixels.ptr.IsNull ? 0 : 4L * Math.Max( 1, pixels.Width ) * Math.Max( 1, pixels.Height );
+			node = recent.AddFirst( this );
+			previewBytes += bytes;
+			// Even an oversized current image must survive the caller's read.
+			while ( recent.Count > 1 && (previewBytes > PreviewBudget || recent.Count > MaxPreviews) )
+				recent.Last.Value.Release();
+		}
+
+		internal void Touch()
+		{
+			if ( node is null || node == recent.First ) return;
+			recent.Remove( node );
+			recent.AddFirst( node );
+		}
+
+		internal void Release()
+		{
+			if ( node is null ) return;
+			recent.Remove( node );
+			node = null;
+			previewBytes -= bytes;
+			Pixels = null;
+		}
+	}
+
+	static bool shuttingDown;
+	internal static void Initialize() => shuttingDown = false;
+
+	internal static void Shutdown()
+	{
+		shuttingDown = true;
+		queue.Clear();
+		queued.Clear();
+		foreach ( var request in requestedFiles.Values )
+			request.TrySetResult( null );
+		requestedFiles.Clear();
+
+		// Invalidate the outstanding render before the native asset system goes away. Its
+		// continuation must never publish to another session, even for the same asset.
+		FinishRender( null );
+		while ( recent.Last is { } last )
+			last.Value.Release();
+	}
+
 	internal static string GetThumbnailFile( Asset asset, bool createDirectory )
 	{
-		bool isCloud = asset.AbsolutePath.Contains( ".sbox/cloud/" );
+		bool isCloud = asset.AbsolutePath?.Contains( ".sbox/cloud/" ) == true;
 		var cacheFolder = $"/{(isCloud ? "thumbnails/.cloud" : "thumbnails")}/{System.IO.Path.GetDirectoryName( asset.Path )}";
 		cacheFolder = cacheFolder.Replace( ":", "" );
 
@@ -30,9 +90,11 @@ static class AssetThumbnail
 	internal static Pixmap GetAssetThumb( Asset asset, bool generateIfNotInCache = true )
 	{
 		ArgumentNullException.ThrowIfNull( asset, nameof( asset ) );
+		if ( shuttingDown || asset.IsDeleted ) return null;
 
 		if ( asset.HasCachedThumbnail )
 		{
+			asset.TouchThumbnail();
 			return asset.CachedThumbnail;
 		}
 
@@ -43,7 +105,7 @@ static class AssetThumbnail
 			if ( asset.CachedThumbnail is not null ) return asset.CachedThumbnail;
 		}
 
-		if ( asset.AssetType != null )
+		if ( asset.AssetType != null && asset.CachedThumbnail != asset.AssetType.Icon256 )
 		{
 			asset.CachedThumbnail = asset.AssetType.Icon256;
 		}
@@ -60,14 +122,36 @@ static class AssetThumbnail
 	internal static void RefreshThumbnail( uint assetId )
 	{
 		var asset = AssetSystem.Get( assetId );
-		if ( asset is null ) return;
-		RenderQueue.RemoveAll( x => x == asset );
-		RenderQueue.Insert( 0, asset );
+		if ( asset is null || shuttingDown || asset.IsDeleted ) return;
+		// An explicit refresh can request another pass while this asset is rendering.
+		Enqueue( asset, first: true, add: true );
 	}
 
-	static List<Asset> RenderQueue = new();
-	static Asset rendering;
+	static readonly LinkedList<Asset> queue = new();
+	static readonly Dictionary<Asset, LinkedListNode<Asset>> queued = new();
+	static LinkedListNode<Asset> rendering;
+	static bool cacheStarted;
 	static readonly Dictionary<Asset, TaskCompletionSource<string>> requestedFiles = new();
+
+	// Scrolling reprioritizes many assets each frame. Reuse each queued node and preserve the
+	// distinction between moving an existing request and adding a brand new one.
+	static void Enqueue( Asset asset, bool first, bool add )
+	{
+		if ( queued.TryGetValue( asset, out var node ) )
+		{
+			if ( node == (first ? queue.First : queue.Last) ) return;
+			queue.Remove( node );
+		}
+		else
+		{
+			if ( !add ) return;
+			node = new( asset );
+			queued.Add( asset, node );
+		}
+
+		if ( first ) queue.AddFirst( node );
+		else queue.AddLast( node );
+	}
 
 	/// <summary>
 	/// Gets the cached PNG or waits for the editor's render queue to create it.
@@ -75,6 +159,7 @@ static class AssetThumbnail
 	/// </summary>
 	internal static Task<string> GetThumbnailFileAsync( Asset asset, bool generateIfMissing )
 	{
+		if ( shuttingDown || asset.IsDeleted ) return Task.FromResult<string>( null );
 		var path = GetThumbnailFile( asset, false );
 		if ( File.Exists( path ) ) return Task.FromResult( path );
 		if ( !generateIfMissing ) return Task.FromResult<string>( null );
@@ -92,33 +177,50 @@ static class AssetThumbnail
 	internal static void DequeueThumbBuild( Asset asset )
 	{
 		// Scrolling an asset out of view can cancel a browser request, but a publisher still needs its file.
-		if ( asset == rendering || requestedFiles.ContainsKey( asset ) ) return;
+		if ( asset == rendering?.Value || requestedFiles.ContainsKey( asset ) ) return;
 
-		RenderQueue.RemoveAll( x => x == asset );
+		if ( queued.Remove( asset, out var node ) ) queue.Remove( node );
+	}
+
+	internal static void OnRemoved( Asset asset )
+	{
+		if ( queued.Remove( asset, out var node ) ) queue.Remove( node );
+		if ( requestedFiles.Remove( asset, out var request ) ) request.TrySetResult( null );
+		if ( rendering?.Value == asset ) FinishRender( null );
 	}
 
 	internal static void QueueThumbBuild( Asset asset, bool add = true )
 	{
-		if ( asset == rendering )
-			return;
-
-		if ( RenderQueue.RemoveAll( x => x == asset ) == 0 && !add )
-			return;
-
-		RenderQueue.Add( asset );
+		if ( shuttingDown || asset.IsDeleted || asset == rendering?.Value ) return;
+		Enqueue( asset, first: false, add: add );
 	}
 
 	internal static void Frame()
 	{
-		if ( rendering is not null || RenderQueue.Count == 0 ) return;
+		if ( rendering is not null || queue.First is null ) return;
 
-		rendering = RenderQueue[0];
-		RenderQueue.RemoveAt( 0 );
+		rendering = queue.First;
+		queue.RemoveFirst();
+		queued.Remove( rendering.Value );
 		_ = RenderThumbnailAsync( rendering );
 	}
 
-	static async Task RenderThumbnailAsync( Asset asset )
+	static void FinishRender( string savedPath )
 	{
+		if ( rendering is null ) return;
+		var asset = rendering.Value;
+		rendering = null;
+		if ( requestedFiles.Remove( asset, out var request ) )
+			request.TrySetResult( savedPath );
+
+		if ( !cacheStarted ) return;
+		cacheStarted = false;
+		asset.Uncache();
+	}
+
+	static async Task RenderThumbnailAsync( LinkedListNode<Asset> job )
+	{
+		var asset = job.Value;
 		//
 		// We always yield when calling this, so it'll be called
 		// in the next frame, instead of RIGHT NOW. This prevents
@@ -130,19 +232,23 @@ static class AssetThumbnail
 		string savedPath = null;
 		try
 		{
+			if ( job != rendering || asset.IsDeleted ) return;
 			using ( EditorUtility.DisableTextureStreaming() )
 			{
+				cacheStarted = true;
 				await asset.CacheAsync();
 			}
 
+			if ( job != rendering || asset.IsDeleted ) return;
 			var pix = await RenderAssetThumb( asset );
+			if ( job != rendering || asset.IsDeleted ) return;
 			if ( pix != null && pix != asset.AssetType?.Icon256 )
 			{
 				asset.CachedThumbnail = pix;
 
 				if ( asset is NativeAsset nativeAsset )
 				{
-					IAssetPreviewSystem.OnThumbnailGenerated( nativeAsset.native, asset.CachedThumbnail.ptr );
+					IAssetPreviewSystem.OnThumbnailGenerated( nativeAsset.native, pix.ptr );
 				}
 
 				var fullPath = GetThumbnailFile( asset, true );
@@ -154,6 +260,7 @@ static class AssetThumbnail
 					if ( !pix.SavePng( temporary ) ) throw new IOException( $"Couldn't save thumbnail {fullPath}" );
 					File.Move( temporary, fullPath, overwrite: true );
 				} );
+				if ( job != rendering || asset.IsDeleted ) return;
 				savedPath = fullPath;
 
 				EditorEvent.RunInterface<AssetSystem.IEventListener>( x => x.OnAssetThumbGenerated( asset ) );
@@ -165,13 +272,7 @@ static class AssetThumbnail
 		}
 		finally
 		{
-			rendering = null;
-			if ( requestedFiles.Remove( asset, out var request ) )
-			{
-				request.SetResult( savedPath );
-			}
-
-			asset.Uncache();
+			if ( job == rendering ) FinishRender( savedPath );
 		}
 	}
 

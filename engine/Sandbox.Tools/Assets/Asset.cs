@@ -134,6 +134,7 @@ public abstract partial class Asset
 
 	internal virtual void OnRemoved()
 	{
+		AssetThumbnail.OnRemoved( this );
 		CachedThumbnail = default;
 	}
 
@@ -201,7 +202,25 @@ public abstract partial class Asset
 		return f;
 	}
 
-	internal Pixmap CachedThumbnail;
+	// The asset registry can outlive many editor sessions. Keep a handle, not a permanent reference
+	// to the decoded image. Detached handles still tell asset invalidation to delete the old PNG.
+	AssetThumbnail.Preview preview;
+	Pixmap fallbackThumbnail;
+	internal bool PreviewEvicted => preview is { Pixels: null };
+
+	internal Pixmap CachedThumbnail
+	{
+		get => preview?.Pixels ?? fallbackThumbnail;
+		set
+		{
+			preview?.Release();
+			bool shared = value is null || value == thumbnailOverride || value == AssetType?.Icon256;
+			fallbackThumbnail = shared ? value : null;
+			preview = shared ? null : new AssetThumbnail.Preview( value );
+		}
+	}
+
+	internal void TouchThumbnail() => preview?.Touch();
 	public bool HasCachedThumbnail => CachedThumbnail is not null && CachedThumbnail != AssetType?.Icon256;
 
 	/// <summary>
@@ -239,12 +258,8 @@ public abstract partial class Asset
 			return;
 		}
 
-		CachedThumbnail = thumbnailOverride ?? AssetType.Icon256;
-
-		if ( startBuild )
-			AssetThumbnail.QueueThumbBuild( this );
-		else
-			CachedThumbnail = null;
+		CachedThumbnail = startBuild ? thumbnailOverride ?? AssetType?.Icon256 : null;
+		if ( startBuild ) AssetThumbnail.QueueThumbBuild( this );
 	}
 
 	/// <summary>

@@ -35,6 +35,7 @@ public static partial class AssetSystem
 	internal static void PreInitialize()
 	{
 		log.Trace( "PreInitialize" );
+		AssetThumbnail.Initialize();
 
 		foreach ( var type in AssetType.AssetTypeCache )
 		{
@@ -56,6 +57,7 @@ public static partial class AssetSystem
 
 	internal static void Shutdown()
 	{
+		AssetThumbnail.Shutdown();
 		CloudDirectory?.Dispose();
 		CloudDirectory = null;
 	}
@@ -72,17 +74,41 @@ public static partial class AssetSystem
 	}
 
 
+	static void ForgetPaths( Asset asset, string path, string absolute, string relative, string compiled )
+	{
+		// Parallel updates may have already registered another asset at this path.
+		void Forget( string key )
+		{
+			if ( key is not null ) assetsByPath.TryRemove( new KeyValuePair<string, Asset>( key, asset ) );
+		}
+
+		Forget( path );
+		Forget( absolute );
+		Forget( relative );
+		Forget( compiled );
+	}
+
 	static void UpdateAsset( Asset asset )
 	{
+		var path = asset.Path;
+		var absolute = asset.AbsolutePath;
+		var relative = asset.RelativePath;
+		var compiled = asset.AbsoluteCompiledPath;
 		asset.UpdateInternals();
 
-		if ( string.IsNullOrWhiteSpace( asset.Path ) )
+		// Renames replace the fields on the same object. Without removing the old keys every rename
+		// leaves an alias in the registry, even after the asset itself is removed.
+		if ( asset.IsDeleted || path != asset.Path || absolute != asset.AbsolutePath ||
+			relative != asset.RelativePath || compiled != asset.AbsoluteCompiledPath )
+			ForgetPaths( asset, path, absolute, relative, compiled );
+
+		if ( asset.IsDeleted || string.IsNullOrWhiteSpace( asset.Path ) )
 			return;
 
 		assetsByPath[asset.Path] = asset;
-		assetsByPath[asset.AbsolutePath] = asset;
-		assetsByPath[asset.RelativePath] = asset;
-		assetsByPath[asset.AbsoluteCompiledPath] = asset;
+		if ( !string.IsNullOrEmpty( asset.AbsolutePath ) ) assetsByPath[asset.AbsolutePath] = asset;
+		if ( !string.IsNullOrEmpty( asset.RelativePath ) ) assetsByPath[asset.RelativePath] = asset;
+		if ( !string.IsNullOrEmpty( asset.AbsoluteCompiledPath ) ) assetsByPath[asset.AbsoluteCompiledPath] = asset;
 	}
 
 
@@ -99,10 +125,7 @@ public static partial class AssetSystem
 
 		log.Trace( $"Removed: {a}" );
 
-		if ( a.Path is not null ) assetsByPath.TryRemove( a.Path, out _ );
-		if ( a.AbsolutePath is not null ) assetsByPath.TryRemove( a.AbsolutePath, out _ );
-		if ( a.RelativePath is not null ) assetsByPath.TryRemove( a.RelativePath, out _ );
-		if ( a.AbsoluteCompiledPath is not null ) assetsByPath.TryRemove( a.AbsoluteCompiledPath, out _ );
+		ForgetPaths( a, a.Path, a.AbsolutePath, a.RelativePath, a.AbsoluteCompiledPath );
 
 		// Can it ever come back??
 		UpdateQueue.Remove( a );
@@ -182,7 +205,7 @@ public static partial class AssetSystem
 
 			// Only drop it: the next draw renders it. A scene's thumbnail loads the whole scene, so rendering it on every
 			// save blocked the editor for as long as the scene takes to load, even with no thumbnail on screen.
-			if ( asset.HasCachedThumbnail )
+			if ( asset.HasCachedThumbnail || asset.PreviewEvicted )
 			{
 				asset.RebuildThumbnail( false );
 			}
