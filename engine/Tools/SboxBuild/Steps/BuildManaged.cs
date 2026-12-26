@@ -85,9 +85,13 @@ internal class BuildManaged( bool clean, BuildConfiguration configuration, Func<
 				{
 					if ( project == "StandaloneTest/Sbox-Launcher.csproj" )
 					{
-						BuildDisplay.Detail( "Publish NativeAOT launcher" );
-						if ( !BuildLauncher.Publish( launcherRid, Path.Combine( rootDir, "game" ) ) )
-							throw new InvalidOperationException( "Failed to publish NativeAOT launcher" );
+						// The framework-dependent launcher uses the restored runtime on development machines
+						// without a native linker. Retail builds always publish the NativeAOT launcher.
+						bool aot = configuration != BuildConfiguration.Developer ||
+							Environment.GetEnvironmentVariable( "ROMAVIUM_MANAGED_LAUNCHER" ) != "1";
+						BuildDisplay.Detail( aot ? "Publish NativeAOT launcher" : "Publish managed launcher" );
+						if ( !BuildLauncher.Publish( launcherRid, Path.Combine( rootDir, "game" ), aot ) )
+							throw new InvalidOperationException( "Failed to publish desktop launcher" );
 						BuildDisplay.Progress( Interlocked.Increment( ref completedLaunchers ), launcherProjects.Length );
 						return;
 					}
