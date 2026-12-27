@@ -17,6 +17,19 @@ The environment setting selects the framework-dependent desktop launcher for Dev
 
 ## Choose a graphics profile
 
+### Prepare Romavium code during editor loading
+
+Add `-romavium-prejit` to the fork editor launch arguments for an optional
+startup experiment. The loader selects the assembly containing
+`Durate.PlanetSpike.PlanetSpikeWorld` and runs the engine's existing background
+method preparation. The engine log records the start and end of the work.
+Fast hotload deltas skip this path. Standalone already requests preparation.
+Omit the switch to return to normal editor startup.
+
+The P3200 editor comparison saw a smaller opening stall with higher process
+memory. Allow extra memory during compilation and loading. This option
+remains off by default and does not change the graphics profile.
+
 ### Profile individual custom renderers
 
 Add `-time-custom-draws` to the fork editor command line for diagnostic runs.
@@ -34,8 +47,11 @@ time. Restart without the switch for frame-rate comparisons.
 
 Set `r_borealis_direct_instances FieldDraw` in the developer console to use
 direct indexed instancing for transform arrays submitted by Romavium's
-secondary troop renderer. The value matches a custom object's short type
-name. All instances, geometry and materials still go through the graphics
+secondary troop renderer. Use comma-separated short type names to compare
+multiple renderers together, for example
+`r_borealis_direct_instances "FieldDraw,GrassFieldDrawer"`. Matching is
+case sensitive. The combined option is diagnostic. It did not consistently
+improve the P3200 ground run. All instances, geometry and materials still go through the graphics
 device. Count-only draws and indirect draws keep their existing paths.
 The setting is unsaved and defaults to an empty string. Clear it with
 `r_borealis_direct_instances ""` after comparison.

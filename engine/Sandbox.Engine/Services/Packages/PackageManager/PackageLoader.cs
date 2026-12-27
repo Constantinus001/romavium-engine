@@ -30,6 +30,26 @@ internal sealed partial class PackageLoader : IDisposable
 
 	public bool MenuMode { get; set; }
 
+	// Opt in only for the game assembly. Don't prepare tools, other projects or
+	// fast-hotload deltas while the editor is running.
+	static readonly bool WarmRomavium = Environment.GetCommandLineArgs().Contains( "-romavium-prejit", StringComparer.OrdinalIgnoreCase );
+
+	static async System.Threading.Tasks.Task PrepareRomaviumAsync( Assembly assembly )
+	{
+		var elapsed = Stopwatch.StartNew();
+		try
+		{
+			Log.Info( $"Romavium: preparing {assembly.GetName().Name} in the background" );
+			// Use the standalone preparation path, including cancellation on unload.
+			await ReflectionUtility.PreJITAsync( assembly ).ConfigureAwait( false );
+			Log.Info( $"Romavium: code preparation ended after {elapsed.ElapsedMilliseconds} ms" );
+		}
+		catch ( Exception ex )
+		{
+			Log.Warning( $"Romavium: background code preparation skipped ({ex.Message})" );
+		}
+	}
+
 
 	Logger log { get; } = new Logger( "PackageLoader" );
 	HashSet<PackageManager.ActivePackage> loadedPackages = new();
@@ -521,6 +541,10 @@ internal sealed partial class PackageLoader : IDisposable
 			if ( !ToolsMode )
 			{
 				_ = ReflectionUtility.PreJITAsync( incoming.Assembly );
+			}
+			else if ( WarmRomavium && incoming.Assembly.GetType( "Durate.PlanetSpike.PlanetSpikeWorld", throwOnError: false ) is not null )
+			{
+				_ = PrepareRomaviumAsync( incoming.Assembly );
 			}
 
 			//

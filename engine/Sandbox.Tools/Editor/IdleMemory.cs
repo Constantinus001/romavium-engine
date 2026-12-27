@@ -25,6 +25,18 @@ internal static class IdleMemory
 
 	static Task running;
 
+	// Keep only counters across play sessions, never a reference to the closed scene.
+	static long beforePlay;
+	static long? stoppedAt;
+
+	internal static void StartingPlay()
+	{
+		stoppedAt = null;
+		beforePlay = GC.GetGCMemoryInfo().TotalCommittedBytes;
+	}
+
+	internal static void StoppedPlay() => stoppedAt = Environment.TickCount64;
+
 	/// <summary>Seconds since the editor last had input or focus.</summary>
 	internal static double IdleSeconds => (Environment.TickCount64 - lastUse) / 1000.0;
 
@@ -62,6 +74,16 @@ internal static class IdleMemory
 		}
 
 		if ( running is { IsCompleted: false } ) return;
+		if ( stoppedAt is long stop && now - stop >= 15000 && IdleSeconds >= 15 && !Busy )
+		{
+			stoppedAt = null;
+			// Only request a background pass after substantial growth. Leave blocking
+			// compaction to the normal long-idle policy below.
+			if ( GC.GetGCMemoryInfo().TotalCommittedBytes - beforePlay >= 256L * 1024 * 1024 )
+				ManagedHeap.RequestFullCollection();
+			NativeHeap.TrimLater( trimWindows: true );
+			return;
+		}
 		if ( !ClosedGameMemory.IdleCompacts( IdleSeconds, Busy, ClosedGameMemory.SecondsSinceCompaction, ranThisStretch ) ) return;
 
 		ranThisStretch = true;

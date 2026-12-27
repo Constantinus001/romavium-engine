@@ -29,8 +29,15 @@ internal static class BorealisVulkanCustomDraw
 	// Diagnostic only. Isolating each custom renderer splits batches and can change frame time.
 	static readonly bool TimeCustomDraws = Environment.GetCommandLineArgs().Contains( "-time-custom-draws", StringComparer.OrdinalIgnoreCase );
 
-	[ConVar( "r_borealis_direct_instances", Help = "Custom renderer type to draw with direct instancing instead of GPU-driven batches. Empty uses normal batching." )]
-	internal static string DirectInstances { get; set; } = "";
+	static volatile string[] directNames = [];
+
+	[ConVar( "r_borealis_direct_instances", Help = "Comma-separated custom renderer types to draw with direct instancing. Empty uses normal batching." )]
+	internal static string DirectInstances
+	{
+		get => string.Join( ",", directNames );
+		set => directNames = string.IsNullOrWhiteSpace( value ) ? [] :
+			value.Split( ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries );
+	}
 
 	/// <summary>Let go of the frame custom objects draw in and its stage textures, at shutdown (before the engine's leak check).</summary>
 	internal static void Shutdown()
@@ -183,8 +190,8 @@ internal static class BorealisVulkanCustomDraw
 			var previousDirect = backend.DirectInstanceDraws;
 			try
 			{
-				var name = DirectInstances;
-				backend.DirectInstanceDraws = !string.IsNullOrEmpty( name ) && source.GetType().Name == name;
+				var names = directNames;
+				backend.DirectInstanceDraws = names.Length != 0 && Array.IndexOf( names, source.GetType().Name ) >= 0;
 				using var scope = new Graphics.AttributeScope( attributes );
 				view.Bind();
 				if ( TimeCustomDraws && backend.ScopeTimer is { ListsOnly: false } )
