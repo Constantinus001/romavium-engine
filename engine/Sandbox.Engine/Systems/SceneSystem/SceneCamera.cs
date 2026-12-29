@@ -770,9 +770,12 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera, Rendering
 		Size = size;
 	}
 
-	void IManagedCamera.OnRenderStage( Rendering.Stage renderStage )
+	void IManagedCamera.OnRenderStage( Rendering.Stage renderStage ) => RenderCameraStage( renderStage, false );
+
+	// Local to this invocation so a child or a failed view cannot change a later camera.
+	internal void RenderCameraStage( Rendering.Stage renderStage, bool inputFiltered )
 	{
-		if ( renderStage == Rendering.Stage.BeforePostProcess )
+		if ( renderStage == Rendering.Stage.BeforePostProcess && !inputFiltered )
 			ApplyAntiAliasing();
 
 		switch ( renderStage )
@@ -820,20 +823,25 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera, Rendering
 	/// </summary>
 	internal bool FrameUniform { get; set; }
 
-	void ApplyAntiAliasing()
+	internal static readonly bool TestInputCmaa2 = Sandbox.Utility.CommandLine.HasSwitch( "-romavium-aa-input" );
+
+	internal bool ApplyAntiAliasing( bool input = false )
 	{
 		// Nothing to smooth; what it keeps stays for the next frame that draws
-		if ( FrameUniform ) return;
+		if ( FrameUniform ) return false;
 
-		if ( !DisableAntiAliasing && !Graphics.IsCapture && RenderSettings.Instance.AntiAliasMode == AntiAliasMode.Cmaa2
+		if ( !DisableAntiAliasing && !Graphics.IsCapture && RenderSettings.Instance.EffectiveAntiAliasMode == AntiAliasMode.Cmaa2
 			&& Graphics.ToolsVisMode == (int)SceneCameraDebugMode.Normal )
 		{
-			_cmaa2Renderer.Value.Render();
-			return;
+			if ( EdgeProbe.Enabled && EdgeProbe.SkipFilter ) return false;
+			if ( !_cmaa2Renderer.Value.Render() ) return false;
+			if ( EdgeProbe.Enabled ) EdgeProbe.FilterRan = true;
+			return true;
 		}
 
-		if ( _cmaa2Renderer.IsValueCreated )
+		if ( !input && _cmaa2Renderer.IsValueCreated )
 			_cmaa2Renderer.Value.ReleaseResources();
+		return false;
 	}
 
 	/// <summary>

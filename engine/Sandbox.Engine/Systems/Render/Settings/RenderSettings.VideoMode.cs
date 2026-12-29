@@ -80,6 +80,24 @@ public partial class RenderSettings
 		}
 	}
 
+	/// <summary>
+	/// Temporary per-game edge filter, independent of the saved video preference.
+	/// Set to null to restore the user's method. The render thread reads this each frame.
+	/// </summary>
+	public AntiAliasMode? SessionAntiAliasMode
+	{
+		get => sessionAntiAlias switch { -1 => null, var value => (AntiAliasMode)value };
+		set
+		{
+			if ( value is { } mode && !Enum.IsDefined( mode ) )
+				throw new ArgumentOutOfRangeException( nameof( value ), value, "Undefined anti-aliasing mode." );
+			sessionAntiAlias = value.HasValue ? (int)value.Value : -1;
+		}
+	}
+
+	volatile int sessionAntiAlias = -1;
+	internal AntiAliasMode EffectiveAntiAliasMode => SessionAntiAliasMode ?? AntiAliasMode;
+
 	/// <summary>Returns the requested MSAA amount when supported, or the best available amount.</summary>
 	public static MultisampleAmount GetSupportedAntiAliasQuality( MultisampleAmount amount ) =>
 		Graphics.BestMultisampleType( amount.ToEngine() ).FromEngine();

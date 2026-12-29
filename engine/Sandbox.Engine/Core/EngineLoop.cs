@@ -62,10 +62,11 @@ internal static class EngineLoop
 	{
 		BorealisVulkanFrameLatency.FrameStarted();
 		bool logCompileStalls = LogScriptCompileStalls;
-		var compilationAtStart = logCompileStalls ? Breen.ScriptSystem.CurrentThreadMethodCompilationTime : default;
+		var compilationAtStart = logCompileStalls || SlowFrames.Trace ? Breen.ScriptSystem.CurrentThreadMethodCompilationTime : default;
 		Diagnostics.Profiler.Update( frameBoundary: true );
 		if ( Application.WantsExit )
 		{
+			SlowFrames.OnQuit();
 			SoundHandle.Shutdown();
 			MixingThread.DrainDisposals();
 			g_pEngineServiceMgr.ExitMainLoop();
@@ -110,6 +111,7 @@ internal static class EngineLoop
 
 			if ( wantsQuit )
 			{
+				SlowFrames.OnQuit();
 				SoundHandle.Shutdown();
 				MixingThread.DrainDisposals();
 			}
@@ -175,6 +177,8 @@ internal static class EngineLoop
 		}
 		PerformanceStats.Timings.Idle.AddMilliseconds( idleMs );
 		FramePacingWait.CreditMainThreadMs( idleMs );
+		if ( SlowFrames.Trace )
+			SlowFrames.ScriptCompileMs = (Breen.ScriptSystem.CurrentThreadMethodCompilationTime - compilationAtStart).TotalMilliseconds;
 		DevTools.SampleFrame( frameTimer.ElapsedMilliSeconds, idleMs );
 
 		if ( logCompileStalls )

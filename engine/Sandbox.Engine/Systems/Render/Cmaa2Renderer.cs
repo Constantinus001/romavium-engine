@@ -83,11 +83,11 @@ internal sealed class Cmaa2Renderer : IDisposable
 		return ComparisonPath( actualPath ).Equals( ComparisonPath( expectedPath ), StringComparison.OrdinalIgnoreCase );
 	}
 
-	internal void Render()
+	internal bool Render()
 	{
 		var compute = _computeShader;
 		var composite = _compositeMaterial;
-		if ( compute is null || composite is null ) return;
+		if ( compute is null || composite is null ) return false;
 
 		var viewport = Graphics.Viewport;
 		var width = viewport.Width.CeilToInt();
@@ -99,7 +99,7 @@ internal sealed class Cmaa2Renderer : IDisposable
 		if ( width <= 0 || height <= 0 || width > 16384 || height > 16384 || (colorFormat != ImageFormat.RGBA8888 && colorFormat != ImageFormat.RGBA16161616F) )
 		{
 			WarnUnsupportedOnce();
-			return;
+			return false;
 		}
 
 		var pixelCount = checked(width * height);
@@ -107,7 +107,7 @@ internal sealed class Cmaa2Renderer : IDisposable
 		var blendItemCapacity = Capacity( pixelCount / 2L, MaxBlendItemAddress );
 		var blendLocationCapacity = Capacity( (pixelCount + 3L) / 6L, MaxLocationGroups );
 		var resources = ReserveResourceSet( width, height, candidateCapacity, blendItemCapacity, blendLocationCapacity, frame );
-		if ( resources is null ) return;
+		if ( resources is null ) return false;
 
 		RenderTarget colorTarget = null;
 		RenderTarget edgesTarget = null;
@@ -132,11 +132,12 @@ internal sealed class Cmaa2Renderer : IDisposable
 			{
 				Log.Error( "CMAA2 failed to allocate a valid temporary render target." );
 				RemoveResourceSet( resources );
-				return;
+				return false;
 			}
 
 			// The backend's resolve: Source 2's native call only has a context on its own device
 			Graphics.Backend.ResolveColor( colorTarget.ColorTarget, viewport );
+			if ( EdgeProbe.Enabled ) EdgeProbe.Sample( colorTarget.ColorTarget, false );
 
 			Graphics.ResourceBarrierTransition( colorTarget.ColorTarget, ResourceState.NonPixelShaderResource );
 			Graphics.ResourceBarrierTransition( edgesTarget.ColorTarget, ResourceState.UnorderedAccess );
@@ -204,9 +205,11 @@ internal sealed class Cmaa2Renderer : IDisposable
 
 			resources.Attributes.Clear();
 			Graphics.UavBarrier( colorTarget.ColorTarget );
+			if ( EdgeProbe.Enabled ) EdgeProbe.Sample( colorTarget.ColorTarget, true );
 			Graphics.ResourceBarrierTransition( colorTarget.ColorTarget, ResourceState.PixelShaderResource );
 			resources.Attributes.Set( "Cmaa2Color", colorTarget.ColorTarget );
 			Graphics.Blit( composite, resources.Attributes );
+			return true;
 		}
 		finally
 		{

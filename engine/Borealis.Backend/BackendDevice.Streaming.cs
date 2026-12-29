@@ -248,6 +248,12 @@ public sealed partial class BackendDevice
 	/// <summary>Maximum frame time in milliseconds for model creation.</summary>
 	public double LoadBudgetMaxMs { get; set; } = 32;
 
+	/// <summary>
+	/// Remaining fraction of the normal model budget during game-side streaming pressure.
+	/// The render thread only reads it when opening a new budget. A half share guarantees progress.
+	/// </summary>
+	public volatile float GameLoadFraction = 1;
+
 	long lastFrameStart, lastFrameTicks;
 
 	/// <summary>
@@ -815,6 +821,9 @@ public sealed partial class BackendDevice
 		{
 			budgetFrame = loadFrame;
 			var scale = LoadScale();
+			// Do not increase uploads in response to a hitch when the game's scheduler is recovering.
+			float fraction = GameLoadFraction;
+			if ( fraction < 1 ) scale = Math.Max( 0.5, fraction );
 			budgetEnd = now + (long)((loading ? LoadingBudgetMs : LoadBudgetMs * scale) * Stopwatch.Frequency / 1000);
 			Uploads.SetShare( UploadUse.Models, loading ? LoadingUploadBytes : (long)(LoadUploadBytes * scale) );
 		}

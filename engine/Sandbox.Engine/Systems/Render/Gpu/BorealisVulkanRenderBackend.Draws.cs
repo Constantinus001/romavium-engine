@@ -707,6 +707,16 @@ internal sealed partial class BorealisVulkanRenderBackend
 	/// <summary>Enables GPU culling of instanced models in custom-object depth passes with <c>-instance-cull</c>.</summary>
 	internal static bool CullInstances = Utility.CommandLine.HasSwitch( "-instance-cull" );
 
+	[ConVar( "r_borealis_tree_cull", Help = "GPU cull tagged static forest batches in depth passes. Disable for the original indirect draw." )]
+	internal static bool CullTreeBatches { get; set; } = true;
+
+	// Count successful dispatches separately from candidates, without a GPU readback.
+	static long treeDispatches;
+	internal static long TreeDispatches => System.Threading.Interlocked.Read( ref treeDispatches );
+
+	static readonly StringToken TreeCount = "RomaviumTreeCount";
+	static readonly StringToken TreePadding = "RomaviumTreePadding";
+
 	/// <summary>The fewest instances worth culling: a draw of fewer draws them all.</summary>
 	const int MinCulledInstances = 64;
 
@@ -716,9 +726,9 @@ internal sealed partial class BorealisVulkanRenderBackend
 	/// Culls against the four side planes while preserving instance order. Falls back for non-indexed draws
 	/// and shaders that read the original instance index.
 	/// </summary>
-	bool DrawCulled( Model model, ModelGeometry geometry, RenderAttributes attributes, Borealis.RenderView view, BufferHandle transforms, int first, int count, string kind )
+	bool DrawCulled( Model model, ModelGeometry geometry, RenderAttributes attributes, Borealis.RenderView view, BufferHandle transforms, int first, int count, string kind, float localPadding = 0 )
 	{
-		if ( !CullInstances || count < MinCulledInstances || view.Orthographic && view.OrthoSize.x <= 0 ) return false;
+		if ( count < MinCulledInstances || view.Orthographic && view.OrthoSize.x <= 0 ) return false;
 
 		var commands = 0;
 		foreach ( var draw in geometry.Draws )
@@ -763,7 +773,7 @@ internal sealed partial class BorealisVulkanRenderBackend
 		cull.Set( "CullCommands", commands );
 		cull.Set( "CullBoundsCenter", bounds.Center.x, bounds.Center.y, bounds.Center.z );
 		var extents = bounds.Size * 0.5f;
-		cull.Set( "CullBoundsExtents", extents.x, extents.y, extents.z );
+		cull.Set( "CullBoundsExtents", extents.x + localPadding, extents.y + localPadding, extents.z + localPadding );
 		for ( int i = 0; i < 4; i++ )
 		{
 			var plane = frustum.Plane( i );

@@ -20,6 +20,7 @@ public static partial class Graphics
 		}
 
 		DebugOverlay.Render();
+		if ( EdgeProbe.Enabled ) EdgeProbe.EndFrame();
 		ScreenCaptureUtility.CaptureFrame();
 		ScreenCaptureUtility.DrawRecordingBorder();
 

@@ -156,6 +156,28 @@ This replaces the existing preview range. Movie Maker also uses that range for v
 
 The decoded preview cache targets 64 MiB and 512 entries. It can keep one larger preview. Shared icons, active widgets, native copies and on-disk PNGs are outside this estimate. The thumbnail queue reuses nodes, finishes pending file requests on removal or shutdown, and drops stale asset path mappings on rename. Large render scratch arrays shrink after 240 low-use retirements. Inactive recording slots release large storage after 240 unused extracts.
 
+## Finding a slow frame
+
+In a running project set `rom_dashboard 1` in the console to see frame, GPU, memory and streaming counters. Set it back to `0` to hide the overlay. It is independent of `cl_showfps`. The recorder normally retains the last 512 frames over 20 ms. Use `rom_slow_ms 16.667` for a tighter target or `rom_slow_ms 0` to stop recording.
+
+1. Run `rom_slow_reset` before reproducing a stall.
+2. Run `rom_slow_dump 5` to log the five most recent samples, newest first. With the editor's MCP endpoint active, `sbox-cli --call perf_slow_frames '{"count":5}'` also returns the threshold, total and cumulative tree depth dispatches.
+3. Use `-romavium-report` for normal GPU sampling or `-romavium-hitches` for a separate diagnostic launch with continuous GPU timestamps and script compilation timing. Both start with a 60 FPS threshold and log the ring at orderly shutdown. The UTC time marks the end of a sample. Render-thread scopes can cover work submitted earlier.
+
+Compare scopes within a frame. Update, render, join, waits and named game work may overlap. Only `MatchedGpuMs` has an exact frame ID match. A null value means no matching timestamp arrived. Latest GPU and upload counters have separate frame numbers. Shader and pipeline counts are cumulative. A gap between samples may include several fast frames. If the measurements do not explain a stall, record its cause as unknown.
+
+The UI, camera preparation, scene, post, output, acquire and frame-start counters measure CPU wall time. A frame can include several views. Use `-romavium-hitches` to log the longest component callback over half a millisecond, its phase and the bytes allocated on its thread during the call. Missing callback data stays null. This trace and image readbacks can change pacing.
+
+## Checking spatial anti-aliasing
+
+A game can set `Application.RenderSettings.SessionAntiAliasMode` and clear it with `null` on exit. It takes precedence for rendering without editing the saved video preference. The opt-in `-romavium-aa-input` experiment places CMAA2 before FSR 1 on eligible full-window, reduced-size, single-sample views. Confirm the input dimensions in the log. Other views retain the original filtering order.
+
+In a standalone diagnostic launch with `-romavium-edges`, create `screenshots/edge-probe-1.request` when the intended view is ready. Use sequential numbers up to three. Each series takes eight display frames without filtering and eight with the requested filter after a short settling period. The filtered half also saves paired color data immediately before and after CMAA2. Files ending in `.half` contain four 16-bit floats per pixel and `.unorm` files contain four bytes per pixel. Allow at least 2 GB of free disk space. Remove the request files after shutdown. Never grade frame times from this launch.
+
+Projects can call `Sandbox.Diagnostics.PerformanceStats.ReportGameUpdate` once per world update on the main thread with the longest step and nonoverlapping terrain, town and actor totals in milliseconds. `ReportStreamingAllowance` reports the available and normal background budgets in milliseconds. Each frame renews the fraction, with a half-budget floor for progress. This affects regular background work and does not replace a game's own collision and loading priorities.
+
+For an A/B check use `r_borealis_tree_cull 0` to bypass the static tree depth optimization and restore its previous value afterward. Compare the same scene, view and shadow quality. A dispatch count measures use of the path and says nothing about visual correctness or speed on its own.
+
 ## Verification limits
 
 Offline compilation can catch source and shader errors. It cannot establish minimum hardware, frame rate, image quality or a leak-free editor. Before publishing performance claims, compare the same scene and camera route with the upstream revision, including the approach, first contact, close-up melee and an overhead view. Record CPU and GPU frame times, slow frames and peak VRAM. Check process memory after several identical open, play, stop and close cycles. Look for sustained growth after warm-up.

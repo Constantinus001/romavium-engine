@@ -529,6 +529,7 @@ internal sealed partial class SceneBridge
 
 				// Whether a step has drawn over the frame since Borealis (the exposure count only reads it)
 				var drawnOver = false;
+				var inputFiltered = false;
 				foreach ( ref readonly var step in plan.FrameSteps )
 				{
 					if ( !step.Runs ) continue;
@@ -538,11 +539,20 @@ internal sealed partial class SceneBridge
 						case StageStepKind.Stage:
 							// The stages after the upscale draw at the display size, unjittered
 							if ( step.Stage == Stage.BeforePostProcess ) gpuView.DisplayViewport = null;
-							RunStage( camera, step.Stage );
+							RunStage( camera, step.Stage, inputFiltered );
 							break;
 
 						// Upscaled before post processing, as native's
 						case StageStepKind.Upscale:
+							// At this point frame.Begin has bound SceneColor at the scene viewport.
+							// Only CMAA2 moves. All camera stage hooks stay at display resolution.
+							if ( SceneCamera.TestInputCmaa2 && inWindow && !fullTarget &&
+								upscaler.Active == BorealisVulkanUpscaler.Mode.Fsr1 && !frame.Multisampled &&
+								upscaler.RenderSize.x < upscaler.DisplaySize.x && upscaler.RenderSize.y < upscaler.DisplaySize.y &&
+								frame.SceneColor is { IsValid: true } scene && ReferenceEquals( gpuView.Target?.ColorTarget, scene ) &&
+								Graphics.Viewport is { Left: 0, Top: 0 } vp && vp.Width == scene.Width && vp.Height == scene.Height )
+								inputFiltered = TryInputCmaa2( camera, scene.Width, scene.Height );
+
 							Upscale( upscaler, frame, state.View, displayViewport );
 							break;
 
@@ -883,13 +893,43 @@ internal sealed partial class SceneBridge
 		return encode ? new Color( Encoded( r ), Encoded( g ), Encoded( b ), 1.0f ) : new Color( r, g, b, Stored( color.a ) );
 	}
 
+	bool inputCmaa2Reported, inputCmaa2Failed;
+
+	bool TryInputCmaa2( SceneCamera camera, int width, int height )
+	{
+		if ( inputCmaa2Failed ) return false;
+		var timed = Gpu?.BeginTimed( "CMAA2 before FSR1" ) ?? default;
+		try
+		{
+			if ( !camera.ApplyAntiAliasing( input: true ) ) return false;
+			if ( !inputCmaa2Reported )
+			{
+				inputCmaa2Reported = true;
+				Log.Info( $"CMAA2 before FSR1 at {width}x{height}" );
+			}
+			return true;
+		}
+		catch ( Exception e )
+		{
+			inputCmaa2Failed = true;
+			Log.Warning( e, "CMAA2 input filtering failed. Returning to the display pass." );
+			return false;
+		}
+		finally
+		{
+			Gpu?.EndTimed( timed );
+		}
+	}
+
+	void RunStage( SceneCamera camera, Stage stage ) => RunStage( camera, stage, false );
+
 	/// <summary>A camera's stage, in the block being recorded. One that throws is logged once, and the frame goes on.</summary>
-	void RunStage( SceneCamera camera, Stage stage )
+	void RunStage( SceneCamera camera, Stage stage, bool inputFiltered )
 	{
 		var timed = Gpu?.BeginTimed( StageScopeName( stage ) ) ?? default;
 		try
 		{
-			((IManagedCamera)camera).OnRenderStage( stage );
+			camera.RenderCameraStage( stage, inputFiltered );
 		}
 		catch ( Exception e )
 		{

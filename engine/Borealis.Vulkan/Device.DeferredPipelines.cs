@@ -47,6 +47,9 @@ public sealed unsafe partial class Device
 	long waits, waitTicks, waitMaxTicks, framesWithWaits, skippedDraws;
 	long lastWaitFrame = -1;
 
+	/// <summary>Total time spent waiting for pipeline builders, without taking the build queue lock.</summary>
+	public double PipelineWaitMs => Interlocked.Read( ref waitTicks ) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
 	/// <summary>
 	/// Pipelines made on the builder threads (<see cref="GraphicsPipelineInfo.MadeOnBuilders"/>): how many, still pending and
 	/// failed, how long they took on average and at most, the draws that waited for one (<see cref="WaitForPipeline"/>) and how

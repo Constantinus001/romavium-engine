@@ -20,6 +20,9 @@ internal static partial class DebugOverlay
 
 		internal const int MaxLevel = 4;
 
+		[ConVar( "rom_dashboard", Help = "Show frame, streaming and slow-frame metrics without changing cl_showfps" )]
+		internal static bool Dashboard { get; set; }
+
 		static readonly ShowFpsReadout readout = new();
 		static readonly PerformanceStats.Timings MainCpu = PerformanceStats.Timings.Get( "Borealis main thread CPU" );
 		static readonly PerformanceStats.Timings RenderCpu = PerformanceStats.Timings.Get( "Borealis render thread CPU" );
@@ -54,7 +57,7 @@ internal static partial class DebugOverlay
 		/// </summary>
 		internal static void Draw( Painter painter, ref Vector2 pos )
 		{
-			var level = Math.Min( Level, MaxLevel );
+			var level = Dashboard ? MaxLevel + 1 : Math.Min( Level, MaxLevel );
 			if ( level <= 0 || Application.IsHeadless || Screen.Width <= 64 || Screen.Height <= 64 ) return;
 
 			// Turned on or up: start from now, not from whatever the frame ring held when it was last shown
@@ -183,7 +186,7 @@ internal static partial class DebugOverlay
 		internal const float GraphSpanMs = 3000;
 		internal const int GraphColumns = 72;
 
-		internal const int MaxRows = 11;
+		internal const int MaxRows = 19;
 
 		internal struct Row
 		{
@@ -250,6 +253,7 @@ internal static partial class DebugOverlay
 			1 => 1,
 			2 => 3,
 			3 => 6,
+			4 => 11,
 			_ => MaxRows,
 		};
 
@@ -345,6 +349,19 @@ internal static partial class DebugOverlay
 
 				SetCount( ref Rows[r++], "draws", Draws );
 				SetCount( ref Rows[r++], "tris", Triangles );
+				if ( level > ShowFps.MaxLevel )
+				{
+					var last = SlowFrames.Latest;
+					var services = (RenderBackend.Default as BorealisVulkanRenderBackend)?.Services;
+					SetCount( ref Rows[r++], "reads", services?.ModelReadsPending ?? 0 );
+					SetNumber( ref Rows[r++], "stream", (float)SlowFrames.LastStreamingMs, -1, "ms", Neutral );
+					SetNumber( ref Rows[r++], "upload", (services?.Uploads.FrameSpent ?? 0) / 1048576f, -1, "MiB", Neutral );
+					SetNumber( ref Rows[r++], "staged", (services?.Uploads.HeldStagingBytes ?? 0) / 1048576f, -1, "MiB", Neutral );
+					SetCount( ref Rows[r++], "slow", SlowFrames.Total );
+					SetNumber( ref Rows[r++], "last", last.FrameMs, -1, "ms", FrameColor( last.FrameMs ) );
+					SetNumber( ref Rows[r++], "join", last.JoinMs, -1, "ms", FrameColor( last.JoinMs ) );
+					SetNumber( ref Rows[r++], "GC", last.GcMs, -1, "ms", FrameColor( last.GcMs ) );
+				}
 			}
 
 			return true;

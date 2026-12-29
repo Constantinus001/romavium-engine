@@ -99,7 +99,10 @@ public partial class Scene : GameObject
 			if ( !c.IsValid() )
 				continue;
 
+			long bytes = Diagnostics.SlowFrames.Trace ? GC.GetAllocatedBytesForCurrentThread() : 0;
+			long start = Diagnostics.SlowFrames.Trace ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 			c.InternalOnStart();
+			if ( Diagnostics.SlowFrames.Trace ) Diagnostics.SlowFrames.NoteComponent( c, "Start", start, bytes );
 		}
 	}
 
@@ -109,7 +112,7 @@ public partial class Scene : GameObject
 
 		using ( CpuSignalInterpolation.Start() ) Signal( GameObjectSystem.Stage.Interpolation );
 
-		if ( Profiler.ScopesActive ) TickComponentsProfiled( updateComponents, TickPhase.Update );
+		if ( Profiler.ScopesActive || Diagnostics.SlowFrames.Trace ) TickComponentsProfiled( updateComponents, TickPhase.Update );
 		else foreach ( var c in updateComponents.EnumerateLocked( true ) ) c.InternalUpdate();
 	}
 
@@ -151,7 +154,7 @@ public partial class Scene : GameObject
 
 	internal void PreRender()
 	{
-		if ( Profiler.ScopesActive ) TickComponentsProfiled( preRenderComponents, TickPhase.PreRender );
+		if ( Profiler.ScopesActive || Diagnostics.SlowFrames.Trace ) TickComponentsProfiled( preRenderComponents, TickPhase.PreRender );
 		else foreach ( var c in preRenderComponents.EnumerateLocked() ) c.OnPreRenderInternal();
 	}
 
@@ -422,7 +425,7 @@ public partial class Scene : GameObject
 
 			using ( PerformanceStats.Timings.Update.Scope() )
 			{
-				if ( Profiler.ScopesActive )
+				if ( Profiler.ScopesActive || Diagnostics.SlowFrames.Trace )
 					TickComponentsProfiled( fixedUpdateComponents, TickPhase.FixedUpdate );
 				else
 				{

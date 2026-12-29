@@ -19,6 +19,16 @@ internal static partial class PerfTools
 	/// </summary>
 	const float Linger = 30;
 
+	[McpTool.ReadOnly( "perf_slow_frames" )]
+	[Description( "Recent slow frames, newest first. Times overlap. GPU and upload samples have independent frame IDs. Default 20, maximum 512." )]
+	internal static object SlowFrameReport( int count = 20 ) => new
+	{
+		ThresholdMs = SlowFrames.Threshold,
+		TreeDepthDispatches = BorealisVulkanRenderBackend.TreeDispatches,
+		SlowFrames.Total,
+		Samples = SlowFrames.Recent( count )
+	};
+
 	[McpTool.ReadOnly( "perf_overview" )]
 	[Description( "Start here. Frame rate and frame time stats over the last ~2 seconds (avg/p50/p99/max for the frame, CPU work, GPU and cap wait), what's limiting the frame rate, hitches, the issues the dev tools flags, the top main thread and GPU costs, and memory/GC headlines. Each issue names the perf_* tool with the detail. Takes about a second the first time, while GPU timings warm up." )]
 	internal static async Task<object> Overview()
@@ -322,7 +332,7 @@ internal static partial class PerfTools
 			Renderer = isManaged ? "managed" : "native",
 			Resolution = $"{Screen.Width:0}x{Screen.Height:0}",
 			AntiAliasing = rs.AntiAliasQuality,
-			AntiAliasMode = rs.AntiAliasMode,
+			AntiAliasMode = rs.EffectiveAntiAliasMode,
 			Upscaling = rs.UpscalerMode,
 			Issues = Issues( issues ),
 			Counters = f,

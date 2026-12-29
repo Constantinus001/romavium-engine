@@ -222,7 +222,7 @@ internal sealed class DevToolsRenderingTab : DevToolsTab
 		var rs = RenderSettings.Instance;
 		var samples = rs.AntiAliasQuality.ToString();
 		var msaa = rs.AntiAliasQuality == MultisampleAmount.MultisampleNone ? null : $"{samples["Multisample".Length..]} MSAA";
-		var aa = rs.AntiAliasMode == AntiAliasMode.Cmaa2
+		var aa = rs.EffectiveAntiAliasMode == AntiAliasMode.Cmaa2
 			? msaa is null ? "CMAA2" : $"CMAA2 + {msaa}"
 			: msaa ?? "off";
 

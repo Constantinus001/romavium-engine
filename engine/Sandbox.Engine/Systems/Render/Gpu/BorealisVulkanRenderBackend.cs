@@ -662,8 +662,9 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 
 		// Some drivers resolve a counter heap for each timestamp. Sample only list boundaries unless a capture needs
 		// individual passes.
-		var everyFrame = Sandbox.Diagnostics.GpuProfilerStats.Enabled || counterTimeline is not null;
-		busyTimer.ListsOnly = !everyFrame;
+		var individualPasses = Sandbox.Diagnostics.GpuProfilerStats.Enabled || counterTimeline is not null;
+		var everyFrame = individualPasses || Sandbox.Diagnostics.SlowFrames.Trace;
+		busyTimer.ListsOnly = !individualPasses;
 		// Only where passes are looked at one by one, not for telemetry or the dev tools' other tabs, whose GPU time should
 		// be the frames players draw
 		busyTimer.SplitRendering = Sandbox.Diagnostics.DevTools.IsCollecting( "rendering" ) || Sandbox.Diagnostics.Profiler.WantsGpuTimings;
@@ -760,7 +761,7 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 		handle.Join();
 
 		// Every frame while the dev tools' GPU view or a GPU counter capture (r_gpucounters) reads them
-		if ( busyReadOk ) busyReadFrom = NextBusyRead( busyReadFrame, Sandbox.Diagnostics.GpuProfilerStats.Enabled || counterTimeline is not null );
+		if ( busyReadOk ) busyReadFrom = NextBusyRead( busyReadFrame, Sandbox.Diagnostics.GpuProfilerStats.Enabled || counterTimeline is not null || Sandbox.Diagnostics.SlowFrames.Trace );
 	}
 
 	/// <summary>
@@ -2678,6 +2679,14 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 		FromMain();
 		try
 		{
+			// SLGC modules are read from the mounted shader archive. The legacy
+			// byte reader interprets the archive version as a Source 2 header.
+			if ( Borealis.Slang.ShaderFormat.IsSlangCompiled( compiled ) )
+			{
+				shaderFileWritten( path );
+				return;
+			}
+
 			if ( services.Shaders.Add( path, compiled ) )
 			{
 				// What other paths had stays known, so their own replacements still move their materials
@@ -3366,7 +3375,7 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 		if ( TryQueueGameDraw( geometry, transforms, attributes, out var why ) ) return;
 
 		var (buffer, ids) = UploadTransforms( transforms );
-		if ( CullView is { } view && DrawCulled( model, geometry, attributes, view, buffer, (int)(ids.Offset / sizeof( uint )), transforms.Length, why ) ) return;
+		if ( CullInstances && CullView is { } view && DrawCulled( model, geometry, attributes, view, buffer, (int)(ids.Offset / sizeof( uint )), transforms.Length, why ) ) return;
 		DrawModelGeometry( geometry, attributes, transforms.Length, transforms: buffer, ids: ids, kind: why );
 	}
 
@@ -3404,7 +3413,22 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 		_ = Recording;
 		var geometry = GeometryOf( model, lodLevel );
 		if ( geometry.Draws.Length == 0 ) return;
-		DrawModelGeometry( geometry, attributes, 1, BufferOf( arguments ), argumentsOffset, BufferOf( transforms ), InstanceIds( 0, transforms.ElementCount ) );
+		var buffer = BufferOf( transforms );
+		if ( CullView is { } view && CullTreeBatches && argumentsOffset == 0 && lodLevel == 0 &&
+			geometry.Draws.Length == 1 && geometry.Draws[0].Slot == 0 && arguments.ElementCount == 1 &&
+			arguments.ElementSize == 20 && transforms.ElementSize == TransformSize && transforms.ElementCount >= MinCulledInstances &&
+			attributes?.GetInt( TreeCount ) is int count && count >= MinCulledInstances && count <= transforms.ElementCount )
+		{
+			// The immutable batch explicitly promises one complete indexed model starting at instance zero.
+			// Pooled source buffers can be larger than the command. Never infer the live count from capacity.
+			var padding = attributes.GetFloat( TreePadding );
+			if ( padding > 0 && float.IsFinite( padding ) && DrawCulled( model, geometry, attributes, view, buffer, 0, count, "tree depth cull", padding ) )
+			{
+				System.Threading.Interlocked.Increment( ref treeDispatches );
+				return;
+			}
+		}
+		DrawModelGeometry( geometry, attributes, 1, BufferOf( arguments ), argumentsOffset, buffer, InstanceIds( 0, transforms.ElementCount ) );
 	}
 
 	//
