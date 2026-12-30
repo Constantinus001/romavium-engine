@@ -164,6 +164,12 @@ public class RenderHost
 	/// </summary>
 	public virtual void Rendered( in RenderStats stats ) { }
 
+	/// <summary>Request CPU wall time for individual command recording spans, without building a frame plan.</summary>
+	public virtual bool MeasureRecordPasses => false;
+
+	/// <summary>Longest individual layer span after the recording threads join. A split draw reports one range.</summary>
+	public virtual void RecordedPass( string layer, double ms, double segmentMs, int thread, bool worker ) { }
+
 	/// <summary>
 	/// Borealis's debug views to draw. Read once a frame.
 	/// </summary>

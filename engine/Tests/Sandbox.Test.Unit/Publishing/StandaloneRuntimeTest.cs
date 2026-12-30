@@ -24,6 +24,25 @@ public class StandaloneRuntimeTest
 
 	static readonly string[] Files = ["dotnet.exe", "host/fxr/11.0.1/hostfxr.dll", "shared/Microsoft.NETCore.App/11.0.1/System.Private.CoreLib.dll"];
 
+	[TestMethod]
+	public void CopyBudgetKeepsRoomForOtherWorkAndHandlesLargeQueues()
+	{
+		const long gib = 1L << 30;
+		StandaloneExporter.CheckCopySpace( 4 * gib, 3 * gib, gib );
+		Assert.ThrowsException<IOException>( () => StandaloneExporter.CheckCopySpace( 4 * gib - 1, 3 * gib, gib ) );
+		Assert.ThrowsException<IOException>( () => StandaloneExporter.CheckCopySpace( gib - 1, 0, gib ) );
+		Assert.ThrowsException<IOException>( () => StandaloneExporter.CheckCopySpace( long.MaxValue, long.MaxValue, gib ) );
+	}
+
+	[TestMethod]
+	public void DiskFullStopsCopyingButOtherIoErrorsRemainDistinct()
+	{
+		Assert.IsTrue( StandaloneExporter.IsDiskFull( new IOException( "full", OperatingSystem.IsWindows() ? unchecked((int)0x80070070) : 28 ) ) );
+		if ( OperatingSystem.IsWindows() )
+			Assert.IsTrue( StandaloneExporter.IsDiskFull( new IOException( "handle full", unchecked((int)0x80070027) ) ) );
+		Assert.IsFalse( StandaloneExporter.IsDiskFull( new IOException( "unrelated" ) ) );
+	}
+
 	/// <summary>A runtime as the restore leaves it: bin/dotnet and its marker in bin.</summary>
 	string Runtime( string name )
 	{

@@ -8,11 +8,16 @@ Mode( Default );
 
 DynamicCombo( D_PASS, 0..3, Sys( All ) );
 DynamicCombo( D_SRGB, 0..1, Sys( All ) );
+DynamicCombo( D_INPUT_DETAIL, 0..1, Sys( All ) );
 
 #define CMAA_MSAA_SAMPLE_COUNT 1
 #define CMAA2_STATIC_QUALITY_PRESET 3
 #define CMAA2_EDGE_DETECTION_LUMA_PATH 1
+#if D_INPUT_DETAIL
+#define CMAA2_EXTRA_SHARPNESS 1
+#else
 #define CMAA2_EXTRA_SHARPNESS 0
+#endif
 #define CMAA2_USE_HALF_FLOAT_PRECISION 0
 #define CMAA_PACK_SINGLE_SAMPLE_EDGE_TO_HALF_WIDTH 1
 #define CMAA2_EDGE_UNORM 0

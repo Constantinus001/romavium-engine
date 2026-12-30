@@ -109,6 +109,24 @@ public class ShowFpsTest
 	}
 
 	[TestMethod]
+	public void DashboardSeparatesProcessMemoryFromManagedHeap()
+	{
+		var readout = MakeReadout();
+		int reads = 0;
+		readout.ReadWorkingSet = () => { reads++; return 5299L * 1024 * 1024; };
+		var frames = Frames( 20, 10, 4 );
+		var timing = Timing( "dashboard memory", 21, 3 );
+		Assert.IsTrue( readout.Update( frames, 1, 4, timing, timing ) );
+		Assert.AreEqual( 0, reads );
+		frames.Push( 10, 0, 4, 0 );
+		Assert.IsTrue( readout.Update( frames, 2, 5, timing, timing ) );
+		Assert.AreEqual( "5299", Text( readout, "RAM" ) );
+		Assert.AreEqual( "300", Text( readout, "heap" ) );
+		Assert.AreEqual( "GC", Labels( readout, 5 ).Last() );
+		Assert.AreEqual( 1, reads );
+	}
+
+	[TestMethod]
 	public void NumbersAreTheRefreshsAverages()
 	{
 		var r = MakeReadout();

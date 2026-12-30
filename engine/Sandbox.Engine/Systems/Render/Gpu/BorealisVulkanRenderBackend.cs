@@ -496,10 +496,8 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 		// Behind a loading screen nobody watches the frames: what a map loads is made and streamed with bigger budgets
 		services.LoadShadowFilterQuality = Rendering.ShadowMapper.ShadowFilter;
 		services.Loading = GameLoading( Sandbox.Engine.GlobalContext.Game?.ActiveScene );
-		services.BeginFrame();
-		PublishCopies();
-		TimeFrame();
-		if ( frame % PipelineCacheSaveFrames == 0 ) FlushPipelineCache();
+		services.BeginDeviceFrame();
+		FinishFrameServices();
 	}
 
 	/// <summary>
@@ -601,6 +599,18 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 
 	/// <summary>Which device frame <see cref="GpuBusyMs"/> was (the engine frame it followed).</summary>
 	public ulong GpuBusyFrame { get; private set; }
+
+	// PerformanceStats reads while a worker may be publishing the next result. Pack its uint frame
+	// and float milliseconds into a single atomic snapshot so it never waits for the profiler lock.
+	ulong gpuBusySample;
+	internal (uint Frame, float Ms)? GpuBusySample
+	{
+		get
+		{
+			ulong packed = System.Threading.Volatile.Read( ref gpuBusySample );
+			return packed == 0 ? null : ((uint)(packed >> 32), BitConverter.UInt32BitsToSingle( unchecked((uint)packed) ));
+		}
+	}
 
 	/// <summary>
 	/// A device frame read for a profiler capture: its <paramref name="Count"/> scopes in device ticks, a device tick and its
@@ -731,6 +741,7 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 		{
 			GpuBusyMs = busy;
 			GpuBusyFrame = (ulong)busyReadFrame;
+			System.Threading.Volatile.Write( ref gpuBusySample, (GpuBusyFrame << 32) | BitConverter.SingleToUInt32Bits( (float)busy ) );
 			if ( counterTimeline is not null ) AddCounterTimeline( busyTimings );
 			(busyTimings, publishedTimings) = (publishedTimings, busyTimings);
 			if ( !busyReadTicks )

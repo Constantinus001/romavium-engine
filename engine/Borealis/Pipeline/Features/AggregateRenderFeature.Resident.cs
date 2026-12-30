@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Borealis.Features;
@@ -1078,6 +1079,9 @@ internal sealed partial class AggregateRenderFeature
 	/// Rebuild membership, tag classes and argument offsets. A structure-only rescan preserves unchanged lists and
 	/// gives new nonstatic meshes time to settle.
 	/// </summary>
+	// Streaming changes trip counts abruptly. Compile these two loops once on first
+	// use so a later dense view avoids on-stack recompilation on the render thread.
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
 	void Rescan( RenderWorld world, int structureFrame = -1 )
 	{
 		using var zone = Zones.ResidentRescan.Start();
@@ -1480,6 +1484,7 @@ internal sealed partial class AggregateRenderFeature
 	/// A list's resident meshes, in groups of one model drawn alike: a shadow view's casters by model and override, a main
 	/// view's by its lightmap and probe too. A group whose meshes are as they were keeps its owner, so the device keeps its records.
 	/// </summary>
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
 	void AddMeshGroups( ResidentList list, ResidentCasters casters, uint mask, bool shadow )
 	{
 		var device = RenderHost.Current?.Device;

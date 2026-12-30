@@ -74,6 +74,32 @@ public class FrameLogTests
 	}
 
 	/// <summary>A camera with command lists after the prepass (GAMMA's mirror glass), or without; it keeps the stage's targets.</summary>
+	[TestMethod]
+	public void RecordPassMeasurementIsOptInAndUsesTheExecutingThread()
+	{
+		using var material = new HeadlessMaterial( "box", "complex" );
+		var world = Boxes( material, 3 );
+		using var target = ViewTarget.Create( new Vector2Int( 640, 480 ) );
+		var host = new HeadlessRenderHost();
+		using var system = new RenderSystem( host );
+		foreach ( var parallel in new[] { false, true } )
+		{
+			system.ParallelRecording = parallel;
+			host.MeasurePasses = true;
+			Render( system, world, target );
+			Assert.IsTrue( host.Peak.HasValue );
+			var peak = host.Peak.Value;
+			Assert.IsFalse( string.IsNullOrEmpty( peak.name ) );
+			Assert.IsTrue( peak.ms > 0 && peak.segment >= peak.ms );
+			Assert.AreEqual( peak.thread != System.Environment.CurrentManagedThreadId, peak.worker );
+			if ( !parallel ) Assert.IsFalse( peak.worker );
+			host.Peak = null;
+			host.MeasurePasses = false;
+			Render( system, world, target );
+			Assert.IsFalse( host.Peak.HasValue );
+		}
+	}
+
 	sealed class CommandListStages( bool draws ) : IRenderStages
 	{
 		public GpuTexture Color, Depth;

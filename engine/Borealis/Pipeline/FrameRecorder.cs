@@ -96,6 +96,16 @@ internal sealed partial class FrameRecorder : IDisposable
 		/// <summary>When it was recorded, and on which thread.</summary>
 		public long StartedAt, EndedAt;
 		public int Thread;
+		public long PeakTicks;
+		public int PeakIndex;
+
+		public void EndPassSample( int index, long start )
+		{
+			long ticks = Stopwatch.GetTimestamp() - start;
+			if ( ticks <= PeakTicks ) return;
+			PeakTicks = ticks;
+			PeakIndex = index;
+		}
 
 		/// <summary>The frame's shape up to and including this segment, for the device's layout plan (<see cref="GpuContext.PlanLayouts"/>).</summary>
 		public int Shape;
@@ -762,6 +772,8 @@ internal sealed partial class FrameRecorder : IDisposable
 	JobHandle recording;
 	long recordStart;
 	double recordWaitMs;
+	// Set before publishing worker claims. Zero keeps the ordinary path free of extra clock reads.
+	int recordingThread;
 
 	/// <summary>Whether <see cref="BeginRecording"/> started a recording <see cref="EndRecording"/> hasn't joined yet.</summary>
 	public bool Recording { get; private set; }
@@ -828,6 +840,7 @@ internal sealed partial class FrameRecorder : IDisposable
 	/// </summary>
 	public void BeginRecording()
 	{
+		recordingThread = host.MeasureRecordPasses ? Environment.CurrentManagedThreadId : 0;
 		for ( int l = 0; l < layerCount; l++ )
 			layers[l].Layer.BeforeSegments( layers[l].Frame, layers[l].Frame.System.FrameContext );
 
@@ -898,6 +911,7 @@ internal sealed partial class FrameRecorder : IDisposable
 		var start = recordStart;
 		stats.RecordMs = Stopwatch.GetElapsedTime( start ).TotalMilliseconds;
 		stats.RecordWaitMs = recordWaitMs;
+		int peak = -1;
 
 
 		for ( int i = 0; i < segmentCount; i++ )
@@ -905,6 +919,16 @@ internal sealed partial class FrameRecorder : IDisposable
 			ref var segment = ref segments[i];
 			RenderStats.AddCounts( ref segment.Frame.Recorded, segment.Stats );
 			if ( !segment.OnMainThread && Parallel ) stats.WorkerRecordMs += segment.Ms;
+			if ( recordingThread != 0 && segment.PeakTicks > 0 && (peak < 0 || segment.PeakTicks > segments[peak].PeakTicks) )
+				peak = i;
+		}
+
+		if ( peak >= 0 )
+		{
+			ref var winner = ref segments[peak];
+			var layer = winner.Kind == SegmentKind.Draw ? work[winner.PeakIndex].Layer.Name : layers[winner.PeakIndex].Layer.Name;
+			host.RecordedPass( layer, winner.PeakTicks * 1000.0 / Stopwatch.Frequency, winner.Ms,
+				winner.Thread, winner.Thread != recordingThread );
 		}
 
 		if ( Parallel ) LearnRecordedMs();
@@ -1030,6 +1054,7 @@ internal sealed partial class FrameRecorder : IDisposable
 		ref var segment = ref segments[slot];
 		var start = Stopwatch.GetTimestamp();
 		var stats = new RenderStats();
+		segment.PeakTicks = 0;
 		var layerCosts = Measuring ? costs[slot] : null;
 		layerCosts?.Clear();
 		var rc = segment.Context;
@@ -1181,14 +1206,16 @@ internal sealed partial class FrameRecorder : IDisposable
 
 						var mark = layerCosts is null ? default : CostMark.Of( rc, stats );
 						using var shadowZone = item.View.IsShadow ? Zones.ShadowRecord.Start() : default;
-						var started = item.Layer is DepthPrepassLayer ? Stopwatch.GetTimestamp() : 0;
+						bool prepass = item.Layer is DepthPrepassLayer;
+						var started = prepass || recordingThread != 0 ? Stopwatch.GetTimestamp() : 0;
 						var scope = rc.BeginGpuScope( rc.Census ? CensusScope( item.View.View?.Name, item.View.IsShadow, item.Layer.Name ) : item.Layer.Name );
 						if ( GraphMeasure.Listing ) GraphMeasure.Pass( MeasureRender, item.Layer.Name );
 						item.Layer.Begin( frame, rc, item.View, start: from == 0 );
 						frame.DrawRange( rc, item.View, item.Layer, from, to - from, ref stats );
 						rc.EndPass();
 						rc.EndGpuScope( scope );
-						if ( started != 0 ) stats.PrepassRecordMs += Stopwatch.GetElapsedTime( started ).TotalMilliseconds;
+						if ( recordingThread != 0 ) segment.EndPassSample( w, started );
+						if ( prepass ) stats.PrepassRecordMs += Stopwatch.GetElapsedTime( started ).TotalMilliseconds;
 						if ( from == 0 && item.View.IsShadow )
 						{
 							stats.ShadowViews++;
@@ -1206,12 +1233,14 @@ internal sealed partial class FrameRecorder : IDisposable
 					for ( int l = segment.Index; l < segment.Index + segment.Count; l++ )
 					{
 						var mark = layerCosts is null ? default : CostMark.Of( rc, stats );
+						long started = recordingThread != 0 ? Stopwatch.GetTimestamp() : 0;
 						var scope = rc.BeginGpuScope( rc.Census ? CensusScope( layers[l].Frame?.View?.Name, false, layers[l].Layer.Name ) : layers[l].Layer.Name );
 						if ( GraphMeasure.Listing ) GraphMeasure.Pass( MeasureRender, layers[l].Layer.Name );
 						frame.UseFrameConstants( rc );
 						layers[l].Layer.Record( frame, rc, ref stats );
 						rc.EndPass();
 						rc.EndGpuScope( scope );
+						if ( recordingThread != 0 ) segment.EndPassSample( l, started );
 						layerCosts?.Add( mark.Since( l, rc, stats ) );
 					}
 					break;

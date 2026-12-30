@@ -1,3 +1,5 @@
+using SlowFrames = Sandbox.Diagnostics.SlowFrames;
+
 namespace Sandbox;
 
 internal sealed partial class BorealisVulkanRenderBackend
@@ -6,6 +8,12 @@ internal sealed partial class BorealisVulkanRenderBackend
 	BorealisVulkanWindow aheadWindow;
 	ulong aheadFrame, aheadDeviceFrame;
 	Action startAhead;
+	// Written by the drawing thread, read on the main thread only after the corresponding join.
+	SlowFrames.JoinedDraw completedDraw;
+
+	// Only the thread recording the handed-over draw contributes. The upload
+	// scope is part of the readback time, and both are inside command recording.
+	[ThreadStatic] static (bool Active, int Count, int Dense, long Bytes, double TotalMs, double UploadMs) readBackStats;
 
 	/// <summary>True until the main thread joins the device frame started ahead.</summary>
 	internal bool FrameAhead => frameThread?.Pending ?? false;
@@ -332,11 +340,16 @@ internal sealed partial class BorealisVulkanRenderBackend
 
 	void StartAheadTimed()
 	{
+		if ( SlowFrames.Reporting ) completedDraw = default;
 		if ( renderDraw is { } draw )
 		{
 			renderDraw = null;
 			BorealisVulkanFrameThread.Doing = "drawing the frame";
 			Application.DrawingFrame( drawFrame );
+			long jit = SlowFrames.Reporting ? System.Runtime.JitInfo.GetCompilationTime( true ).Ticks : 0;
+			long bytes = SlowFrames.Reporting ? GC.GetAllocatedBytesForCurrentThread() : 0;
+			readBackStats = default;
+			readBackStats.Active = SlowFrames.Reporting;
 			try
 			{
 				using ( RenderThreadDrawTiming.Scope() )
@@ -346,7 +359,19 @@ internal sealed partial class BorealisVulkanRenderBackend
 			}
 			finally
 			{
-				Sandbox.Rendering.ManagedSceneRendering.CompleteHandedOver( drawCounters );
+				var counters = Sandbox.Rendering.ManagedSceneRendering.CompleteHandedOver( drawCounters );
+				if ( SlowFrames.Reporting )
+					completedDraw = SlowFrames.JoinedDraw.From( drawFrame, counters,
+						(System.Runtime.JitInfo.GetCompilationTime( true ).Ticks - jit) / (double)TimeSpan.TicksPerMillisecond,
+						(GC.GetAllocatedBytesForCurrentThread() - bytes) / 1024.0 ) with
+					{
+						ReadBackCount = readBackStats.Count,
+						DenseReadBacks = readBackStats.Dense,
+						ReadBackBytes = readBackStats.Bytes,
+						ReadBackMs = readBackStats.TotalMs,
+						ReadBackUploadMs = readBackStats.UploadMs
+					};
+				readBackStats = default;
 				Application.DrawingFrame( 0 );
 				drawing = false;
 				Sandbox.Rendering.RenderSync.RenderThreadDrawing = false;
@@ -379,7 +404,10 @@ internal sealed partial class BorealisVulkanRenderBackend
 		{
 			var joinStart = System.Diagnostics.Stopwatch.GetTimestamp();
 			thread.Join();
-			BorealisVulkanFrameLatency.Joined( Application.FrameCount, System.Diagnostics.Stopwatch.GetElapsedTime( joinStart ).TotalMilliseconds );
+			var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime( joinStart ).TotalMilliseconds;
+			BorealisVulkanFrameLatency.Joined( Application.FrameCount, elapsed );
+			if ( SlowFrames.Reporting && completedDraw.Frame != 0 )
+				SlowFrames.NoteJoinedDraw( completedDraw, elapsed );
 		}
 		catch ( Borealis.Vulkan.GpuException e ) when ( e.IsDeviceLost )
 		{
@@ -413,19 +441,42 @@ internal sealed partial class BorealisVulkanRenderBackend
 		var started = gpu.FrameNumber >= aheadDeviceFrame;
 		if ( started ) frame = aheadFrame;
 
-		if ( staged.Count > 0 ) WriteStaged();
-		else stagedScratch.Retire( ref stagedBytes, 0 );
-		EngineLoop.RenderThreadFrameDone();
-		ReleaseDeferred();
-		FreeModelGeometry();
-		FreeCollectedBackings();
-		TakeReplacedShaders();
+		using ( SlowFrames.Reporting ? SlowFrames.StagedWrites.Scope() : default )
+		{
+			if ( staged.Count > 0 ) WriteStaged();
+			else stagedScratch.Retire( ref stagedBytes, 0 );
+		}
+		using ( SlowFrames.Reporting ? SlowFrames.FrameCleanup.Scope() : default )
+		{
+			EngineLoop.RenderThreadFrameDone();
+			ReleaseDeferred();
+			FreeModelGeometry();
+			FreeCollectedBackings();
+			TakeReplacedShaders();
+		}
 		if ( !started || gpu.IsLost ) return;
 
-		services.BeginFrameServices();
-		PublishCopies();
-		TimeFrame();
-		if ( frame % PipelineCacheSaveFrames == 0 ) FlushPipelineCache();
+		FinishFrameServices();
+	}
+
+	// Both frame paths finish services on the main thread. Measure the same boundaries
+	// without adding any render-thread waits or forcing GPU timestamp collection.
+	void FinishFrameServices()
+	{
+		if ( SlowFrames.Reporting )
+		{
+			using ( SlowFrames.FrameServices.Scope() )
+				services.BeginFrameMaintenance( measureRetirement: true );
+			using ( SlowFrames.TextureStreaming.Scope() )
+				services.UpdateStreamingTextures();
+		}
+		else services.BeginFrameServices();
+		using ( SlowFrames.Reporting ? SlowFrames.Publish.Scope() : default )
+		{
+			PublishCopies();
+			TimeFrame();
+			if ( frame % PipelineCacheSaveFrames == 0 ) FlushPipelineCache();
+		}
 	}
 
 	/// <summary>

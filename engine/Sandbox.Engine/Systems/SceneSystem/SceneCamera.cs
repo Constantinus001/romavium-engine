@@ -824,8 +824,9 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera, Rendering
 	internal bool FrameUniform { get; set; }
 
 	internal static readonly bool TestInputCmaa2 = Sandbox.Utility.CommandLine.HasSwitch( "-romavium-aa-input" );
+	internal static readonly bool InputCmaa2Detail = TestInputCmaa2 && Sandbox.Utility.CommandLine.HasSwitch( "-romavium-aa-detail" );
 
-	internal bool ApplyAntiAliasing( bool input = false )
+	internal bool ApplyAntiAliasing( bool input = false, bool reference = false )
 	{
 		// Nothing to smooth; what it keeps stays for the next frame that draws
 		if ( FrameUniform ) return false;
@@ -834,8 +835,8 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera, Rendering
 			&& Graphics.ToolsVisMode == (int)SceneCameraDebugMode.Normal )
 		{
 			if ( EdgeProbe.Enabled && EdgeProbe.SkipFilter ) return false;
-			if ( !_cmaa2Renderer.Value.Render() ) return false;
-			if ( EdgeProbe.Enabled ) EdgeProbe.FilterRan = true;
+			if ( !_cmaa2Renderer.Value.Render( input && InputCmaa2Detail ) ) return false;
+			if ( EdgeProbe.Enabled && !reference ) EdgeProbe.FilterRan = true;
 			return true;
 		}
 

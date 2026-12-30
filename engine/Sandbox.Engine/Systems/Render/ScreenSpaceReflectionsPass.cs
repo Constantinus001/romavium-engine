@@ -1,3 +1,5 @@
+using HistoryClock = System.Diagnostics.Stopwatch;
+
 namespace Sandbox.Rendering;
 
 /// <summary>
@@ -101,10 +103,13 @@ internal sealed class ScreenSpaceReflectionsPass : IDisposable
 	{
 		if ( historyFormat is not { } format ) return;
 
+		bool measure = Sandbox.Diagnostics.SlowFrames.Reporting;
+		long start = measure ? HistoryClock.GetTimestamp() : 0;
 		using var scope = Performance.Scope( "SSR history" );
 		var viewport = Graphics.Viewport;
 		int width = (int)viewport.Width, height = (int)viewport.Height;
-		if ( historyColor is null || historyColor.Width != width || historyColor.Height != height || historyColor.ImageFormat != format )
+		bool recreate = historyColor is null || historyColor.Width != width || historyColor.Height != height || historyColor.ImageFormat != format;
+		if ( recreate )
 		{
 			// This is the view's own image, not a frame grab returned to the shared pool at the end of the block.
 			var mips = Math.Min( 6, System.Numerics.BitOperations.Log2( (uint)Math.Min( width, height ) ) + 1 );
@@ -115,10 +120,23 @@ internal sealed class ScreenSpaceReflectionsPass : IDisposable
 		}
 
 		// Both stages record on the graphics queue, so this overwrites the image only after the trace has read it.
+		long prepared = measure ? HistoryClock.GetTimestamp() : 0;
 		Graphics.Backend.ResolveColor( historyColor, viewport );
+		long resolved = measure ? HistoryClock.GetTimestamp() : 0;
 		// The cone blur samples the mip matching its footprint, taps along the lobe hide the box filter
 		Graphics.GenerateMipMaps( historyColor, Graphics.DownsampleMethod.GGX );
 		hasHistory = true;
+		if ( measure )
+		{
+			long end = HistoryClock.GetTimestamp();
+			ManagedSceneRendering.Report( new ManagedFrameCounters
+			{
+				ReflectionHistory = new( width, height, Ratio, recreate,
+					HistoryClock.GetElapsedTime( start, prepared ).TotalMilliseconds,
+					HistoryClock.GetElapsedTime( prepared, resolved ).TotalMilliseconds,
+					HistoryClock.GetElapsedTime( resolved, end ).TotalMilliseconds )
+			} );
+		}
 	}
 
 	void Record( Texture lastFrame )

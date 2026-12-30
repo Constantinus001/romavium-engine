@@ -6040,13 +6040,23 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable, IShaderDrawe
 	/// </summary>
 	public void BeginFrameServices()
 	{
+		BeginFrameMaintenance();
+		UpdateStreamingTextures();
+	}
+
+	// The engine can time the two phases separately without creating a streamer to inspect it.
+	internal void BeginFrameMaintenance( bool measureRetirement = false )
+	{
 		using ( Zones.FrameServices.Start() )
 		{
-			FrameStartDeviceWork();
+			FrameStartDeviceWork( measureRetirement );
 			Poll();
 			ReceiveCounts();
 		}
+	}
 
+	internal void UpdateStreamingTextures()
+	{
 		if ( streamer is { } textures )
 		{
 			using var zone = Zones.TextureStreaming.Start();
@@ -6058,18 +6068,27 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable, IShaderDrawe
 		}
 	}
 
+	internal int IdleTexturesShrunk => streamer?.IdleGivenBack ?? 0;
+	internal int FinerTexturesShrunk => streamer?.FinerGivenBack ?? 0;
+	internal int LastModelsFreed { get; private set; }
+	internal float LastRetirementMs { get; private set; }
+
 	/// <summary>
 	/// The frame services' own work, which submits and takes locks the render thread and the recording workers take too. It
 	/// runs without the caller's synchronization context (<see cref="NoSyncContext"/>): the game's main thread's context
 	/// would have each wait for one of those locks allocate. Readbacks' callbacks (<see cref="Poll"/>) keep it.
 	/// </summary>
-	void FrameStartDeviceWork()
+	void FrameStartDeviceWork( bool measureRetirement )
 	{
 		using ( NoSyncContext.Enter() )
 		{
 			FreeRetiredVisibility();
 			if ( GpuDrivenFrame % 60 == 0 ) FreeIdleVisibility();
+			int before = ModelsFreed;
+			long start = measureRetirement ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 			FreeUnheldModels();
+			LastRetirementMs = measureRetirement ? (float)System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds : 0;
+			LastModelsFreed = ModelsFreed - before;
 			morphs?.BeginFrame();
 			surfaces?.Records.BeginFrame();
 			surfaces?.BeginFrame();

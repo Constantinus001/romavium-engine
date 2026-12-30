@@ -112,11 +112,10 @@ public static partial class PerformanceStats
 		frameTimer.Restart();
 
 		// On Borealis.Vulkan Source 2's device draws nothing: the game window times its frames itself
-		if ( RenderBackend.Default is BorealisVulkanRenderBackend { GpuBusyMs: { } busy } borealisVulkan )
+		if ( RenderBackend.Default is BorealisVulkanRenderBackend { GpuBusySample: { } sample } )
 		{
-			// The GPU's busy time in a recent frame, every window's and block's work added up, as native's
-			GpuFrametime = (float)busy;
-			GpuFrameNumber = (uint)borealisVulkan.GpuBusyFrame;
+			GpuFrametime = sample.Ms;
+			GpuFrameNumber = sample.Frame;
 		}
 
 		var allocatedBytes = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;

@@ -186,7 +186,7 @@ internal static partial class DebugOverlay
 		internal const float GraphSpanMs = 3000;
 		internal const int GraphColumns = 72;
 
-		internal const int MaxRows = 19;
+		internal const int MaxRows = 20;
 
 		internal struct Row
 		{
@@ -217,6 +217,7 @@ internal static partial class DebugOverlay
 
 		/// <summary>The level 4 extras, read at each refresh; tests replace them.</summary>
 		internal Func<ShowFpsReadout, bool> ReadExtras = DefaultExtras;
+		internal Func<long> ReadWorkingSet = static () => System.Environment.WorkingSet;
 		internal long HeapBytes;
 		internal ulong VramUsed, VramBudget;
 		internal int ScreenWidth, ScreenHeight;
@@ -353,6 +354,8 @@ internal static partial class DebugOverlay
 				{
 					var last = SlowFrames.Latest;
 					var services = (RenderBackend.Default as BorealisVulkanRenderBackend)?.Services;
+					// Include native memory in the process figure. The heap row is managed memory only.
+					SetNumber( ref Rows[r++], "RAM", ReadWorkingSet() / 1048576f, 0, "MiB", Neutral );
 					SetCount( ref Rows[r++], "reads", services?.ModelReadsPending ?? 0 );
 					SetNumber( ref Rows[r++], "stream", (float)SlowFrames.LastStreamingMs, -1, "ms", Neutral );
 					SetNumber( ref Rows[r++], "upload", (services?.Uploads.FrameSpent ?? 0) / 1048576f, -1, "MiB", Neutral );

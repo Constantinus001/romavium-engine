@@ -31,6 +31,45 @@ public static partial class PerformanceStats
 [SkipHotload]
 internal static class SlowFrames
 {
+	// The draw a join waited for can belong to a different game frame. These counters
+	// include the handed-over cameras. RecordWait is nested and worker times can overlap.
+	internal readonly record struct JoinedDraw(
+		ulong Frame, double WaitMs, double JitMs, double AllocKiB,
+		int Cameras, int Visible, int DrawCalls, int Instances, long ForwardTriangles,
+		double CollectMs, double PrepareMs, double SetupMs, double RecordMs,
+		double RecordWaitMs, double SubmitMs, double WorkerRecordMs )
+	{
+		public Rendering.ManagedFrameCounters.HistoryTiming? ReflectionHistory { get; init; }
+		public string RecordPass { get; init; }
+		public double RecordPassMs { get; init; }
+		public double RecordPassSegmentMs { get; init; }
+		public int RecordPassThread { get; init; }
+		public bool RecordPassWorker { get; init; }
+		public int ReadBackCount { get; init; }
+		public int DenseReadBacks { get; init; }
+		public long ReadBackBytes { get; init; }
+		public double ReadBackMs { get; init; }
+		public double ReadBackUploadMs { get; init; }
+
+		internal static JoinedDraw From( ulong frame, in Rendering.ManagedFrameCounters c, double jitMs, double allocKiB )
+			=> new( frame, 0, jitMs, allocKiB, c.Renders, c.ObjectsVisible, c.TotalDraws, c.Instances, c.Triangles,
+				c.CollectMs, c.PrepareMs, c.SetupMs, c.RecordMs, c.RecordWaitMs, c.SubmitMs, c.WorkerRecordMs )
+			{
+				ReflectionHistory = c.ReflectionHistory.TotalMs > 0 ? c.ReflectionHistory : null,
+				RecordPass = c.RecordPass, RecordPassMs = c.RecordPassMs, RecordPassSegmentMs = c.RecordPassSegmentMs,
+				RecordPassThread = c.RecordPassThread, RecordPassWorker = c.RecordPassWorker
+			};
+	}
+
+	static JoinedDraw? joinedDraw;
+
+	internal static void NoteJoinedDraw( JoinedDraw draw, double waitMs )
+	{
+		if ( !report || draw.Frame == 0 || !double.IsFinite( waitMs ) || waitMs < 0 ) return;
+		if ( joinedDraw is { } previous && previous.WaitMs > waitMs ) return;
+		joinedDraw = draw with { WaitMs = waitMs };
+	}
+
 	internal readonly record struct Sample(
 		ulong Frame, double Seconds, DateTime EndUtc, bool Loading, float FrameMs, float IdleMs,
 		float MainCpuMs, float RenderCpuMs, float DrawMs, double? ScriptCompileMs,
@@ -41,10 +80,16 @@ internal static class SlowFrames
 		uint LatestGpuFrame, float LatestGpuMs, float? MatchedGpuMs, long UploadFrame, long UploadBytes, int PendingModels,
 		int ShaderCompilesTotal, int PipelinesMadeTotal, int PipelinesPending, double PipelineWaitMs,
 		double? MainJitMs, double? ProcessJitMs, double? MainAllocKiB, long TreeDepthDispatchesTotal,
-		string ComponentType, string ComponentPhase, double? ComponentMs, double? ComponentAllocKiB );
+		string ComponentType, string ComponentPhase, double? ComponentMs, double? ComponentAllocKiB,
+		int? Gen0Collections, int? Gen1Collections, int? Gen2Collections, double? ProcessAllocatedMiB,
+		float StagedWritesMs, float FrameCleanupMs, float FrameServicesMs, float TextureStreamingMs, float PublishMs,
+		int ModelsFreedTotal, int IdleTexturesShrunkTotal, int FinerTexturesShrunkTotal,
+		int ModelsFreedThisFrame, float RetirementMs, JoinedDraw? JoinedRender );
 
-	const int Capacity = 512;
-	static readonly Sample[] records = new Sample[Capacity];
+	// Keep the regular recorder small. A diagnostic launch must also retain the
+	// opening and transitions when the menu or an unfocused window runs at 30 Hz.
+	static readonly Sample[] records;
+	static int Capacity => records.Length;
 	static readonly T join = T.Get( "Borealis.Vulkan frame join" );
 	static readonly T wait = T.Get( "Borealis main waits for the render thread" );
 	static readonly T present = T.Get( "Borealis.Vulkan window present" );
@@ -59,6 +104,11 @@ internal static class SlowFrames
 	static readonly T output = T.Get( "Borealis.Vulkan camera output" );
 	static readonly T acquire = T.Get( "Borealis.Vulkan window acquire ahead" );
 	static readonly T start = T.Get( "Borealis.Vulkan frame start" );
+	internal static readonly T StagedWrites = T.Get( "Borealis.Vulkan staged writes" );
+	internal static readonly T FrameCleanup = T.Get( "Borealis.Vulkan frame cleanup" );
+	internal static readonly T FrameServices = T.Get( "Borealis.Vulkan frame services" );
+	internal static readonly T TextureStreaming = T.Get( "Borealis.Vulkan texture streaming" );
+	internal static readonly T Publish = T.Get( "Borealis.Vulkan publish and readback" );
 	static int next, count;
 	static string step;
 	static double stepMs;
@@ -68,10 +118,12 @@ internal static class SlowFrames
 	internal static readonly bool Trace = CommandLine.HasSwitch( "-romavium-hitches" );
 	// Reporting only reads the regular counters. File/log work starts after the route has finished.
 	static readonly bool report = Trace || CommandLine.HasSwitch( "-romavium-report" );
+	internal static bool Reporting => report;
 	internal static double? ScriptCompileMs;
 	static uint lastGpuFrame;
 	static double previousWaitMs;
 	static long previousMainJit, previousProcessJit, previousBytes;
+	static int previousGen0, previousGen1, previousGen2;
 	static bool haveCounters;
 	static string componentType, componentPhase;
 	static double componentMs, componentAllocKiB;
@@ -93,6 +145,7 @@ internal static class SlowFrames
 
 	static SlowFrames()
 	{
+		records = new Sample[report ? 16384 : 512];
 		if ( report ) Threshold = 1000f / 60;
 	}
 
@@ -109,7 +162,7 @@ internal static class SlowFrames
 		stepMs = ms;
 	}
 
-	internal static void Capture( DevTools.FrameHistory frames )
+	internal static void Capture( DevTools.FrameHistory frames, long allocated, int gen0, int gen1, int gen2 )
 	{
 		var services = (RenderBackend.Default as BorealisVulkanRenderBackend)?.Services;
 		// A paused or unloaded game cannot leave the renderer throttled.
@@ -132,13 +185,20 @@ internal static class SlowFrames
 				Store( frames, services, Math.Max( 0, waitMs - previousWaitMs ),
 					haveCounters && main >= previousMainJit ? (main - previousMainJit) / (double)TimeSpan.TicksPerMillisecond : null,
 					haveCounters && process >= previousProcessJit ? (process - previousProcessJit) / (double)TimeSpan.TicksPerMillisecond : null,
-					haveCounters && bytes >= previousBytes ? (bytes - previousBytes) / 1024.0 : null );
+					haveCounters && bytes >= previousBytes ? (bytes - previousBytes) / 1024.0 : null,
+					report && haveCounters ? gen0 - previousGen0 : null,
+					report && haveCounters ? gen1 - previousGen1 : null,
+					report && haveCounters ? gen2 - previousGen2 : null, allocated );
+			previousGen0 = gen0;
+			previousGen1 = gen1;
+			previousGen2 = gen2;
 			previousMainJit = main;
 			previousProcessJit = process;
 			previousBytes = bytes;
 			haveCounters = true;
 		}
 		else haveCounters = false;
+		joinedDraw = null;
 		componentType = componentPhase = null;
 		componentMs = 0;
 		previousWaitMs = waitMs;
@@ -163,7 +223,7 @@ internal static class SlowFrames
 	}
 
 	static void Store( DevTools.FrameHistory frames, Borealis.Backend.BackendDevice services, double pipelineWaitMs,
-		double? mainJitMs, double? processJitMs, double? mainAllocKiB )
+		double? mainJitMs, double? processJitMs, double? mainAllocKiB, int? gen0, int? gen1, int? gen2, long allocated )
 	{
 		var uploads = services?.Uploads;
 		var pipelines = services?.Gpu.DeferredPipelines ?? default;
@@ -178,7 +238,11 @@ internal static class SlowFrames
 			uploads?.Frames ?? 0, uploads?.FrameSpent ?? 0, services?.ModelReadsPending ?? 0,
 			Borealis.Backend.RuntimeShaderCompiles.Total, pipelines.Made, pipelines.Pending, pipelineWaitMs,
 			mainJitMs, processJitMs, mainAllocKiB, services == null ? 0 : BorealisVulkanRenderBackend.TreeDispatches,
-			componentType, componentPhase, componentMs > 0 ? componentMs : null, componentMs > 0 ? componentAllocKiB : null );
+			componentType, componentPhase, componentMs > 0 ? componentMs : null, componentMs > 0 ? componentAllocKiB : null,
+			gen0, gen1, gen2, report ? allocated / 1048576.0 : null,
+			StagedWrites.CurrentMs, FrameCleanup.CurrentMs, FrameServices.CurrentMs, TextureStreaming.CurrentMs, Publish.CurrentMs,
+			services?.ModelsFreed ?? 0, services?.IdleTexturesShrunk ?? 0, services?.FinerTexturesShrunk ?? 0,
+			services?.LastModelsFreed ?? 0, services?.LastRetirementMs ?? 0, joinedDraw );
 		next = (next + 1) % Capacity;
 		count = Math.Min( count + 1, Capacity );
 		Total++;
@@ -198,6 +262,7 @@ internal static class SlowFrames
 		Array.Clear( records );
 		next = count = 0;
 		Total = 0;
+		joinedDraw = null;
 		haveCounters = false;
 		componentType = componentPhase = null;
 		componentMs = 0;
@@ -208,10 +273,10 @@ internal static class SlowFrames
 	[ConCmd( "rom_slow_dump", Help = "Log recent slow frames as JSON, newest first" )]
 	internal static void Dump( int limit = 20 )
 	{
-		var samples = Recent( limit );
-		Log.Info( $"rom slow frames: {samples.Length} of {Total} recorded" );
-		foreach ( var sample in samples )
-			Log.Info( "rom slow: " + System.Text.Json.JsonSerializer.Serialize( sample ) );
+		int length = Math.Clamp( limit, 0, count );
+		Log.Info( $"rom slow frames: {length} of {Total} recorded" );
+		for ( int i = 0; i < length; ++i )
+			Log.Info( "rom slow: " + System.Text.Json.JsonSerializer.Serialize( records[(next + Capacity - 1 - i) % Capacity] ) );
 	}
 
 	internal static void OnQuit()

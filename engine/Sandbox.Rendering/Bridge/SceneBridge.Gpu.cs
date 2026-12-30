@@ -544,6 +544,7 @@ internal sealed partial class SceneBridge
 
 						// Upscaled before post processing, as native's
 						case StageStepKind.Upscale:
+							bool pairUpscaled = false;
 							// At this point frame.Begin has bound SceneColor at the scene viewport.
 							// Only CMAA2 moves. All camera stage hooks stay at display resolution.
 							if ( SceneCamera.TestInputCmaa2 && inWindow && !fullTarget &&
@@ -551,9 +552,14 @@ internal sealed partial class SceneBridge
 								upscaler.RenderSize.x < upscaler.DisplaySize.x && upscaler.RenderSize.y < upscaler.DisplaySize.y &&
 								frame.SceneColor is { IsValid: true } scene && ReferenceEquals( gpuView.Target?.ColorTarget, scene ) &&
 								Graphics.Viewport is { Left: 0, Top: 0 } vp && vp.Width == scene.Width && vp.Height == scene.Height )
+							{
+								pairUpscaled = EdgeProbe.Enabled && EdgeProbe.PairUpscaled;
+								if ( pairUpscaled ) pairUpscaled = upscaler.CaptureFsr1Reference( camera, gpuView.Viewport, displayViewport );
 								inputFiltered = TryInputCmaa2( camera, scene.Width, scene.Height );
+							}
 
 							Upscale( upscaler, frame, state.View, displayViewport );
+							if ( pairUpscaled && inputFiltered ) EdgeProbe.Sample( frame.Color, after: true, upscaled: true );
 							break;
 
 						case StageStepKind.Exposure:
@@ -905,7 +911,7 @@ internal sealed partial class SceneBridge
 			if ( !inputCmaa2Reported )
 			{
 				inputCmaa2Reported = true;
-				Log.Info( $"CMAA2 before FSR1 at {width}x{height}" );
+				Log.Info( $"CMAA2 before FSR1 at {width}x{height}, detail variant {SceneCamera.InputCmaa2Detail}" );
 			}
 			return true;
 		}

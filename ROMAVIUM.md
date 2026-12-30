@@ -15,6 +15,31 @@ $env:ROMAVIUM_MANAGED_LAUNCHER = '1'
 
 The environment setting selects the framework-dependent desktop launcher for Developer builds on machines without a native linker. Omit it to use the default NativeAOT launcher. Retail builds always use NativeAOT. Setup restores upstream binaries, builds the engine and content, and installs the upstream Git hooks. Allow time and disk space for the initial download.
 
+## Standalone exports on a small drive
+
+For a local Windows export into a new directory, set `ReserveFreeMiB = 1024`
+in the `Editor.ExportConfig` initializer to request a 1 GiB margin. The default
+of zero skips the free-space estimate. The exporter writes generated files and
+the executable first, then checks available space against the uncompressed
+size of the queued sources. It checks again during the copy. Filesystem
+overhead and other processes can still consume the margin.
+
+A disk-full copy error stops the export even with the estimate disabled.
+The target may contain partial files. Only use an export after `Run()`
+finishes and the runtime validation succeeds.
+
+For an editor check of game code alone, use the same compiler as the exporter.
+
+```csharp
+var assemblies = await Editor.StandaloneExporter.CompileAssemblies( Sandbox.Project.Current );
+foreach ( var (name, bytes) in assemblies )
+    Log.Info( $"{name} compiled to {bytes.Length:N0} bytes" );
+```
+
+This applies the standalone compiler settings, including the `STANDALONE`
+symbol. It returns the binaries in memory. Run the normal whitelist checks
+separately. Use a full export to verify packaging, referenced assets and runtime files.
+
 ## Choose a graphics profile
 
 ### Prepare Romavium code during editor loading
@@ -97,7 +122,7 @@ These changes apply to editor views and game scenes on all profiles. They leave 
 - For more than 16 streamed textures, idle checks share the work across 16 frames. For a stable set of 16,000 textures the idle pass checks 1,000 per frame instead of all 16,000 on one frame. The timeout is unchanged. Which frame releases a particular unused mip can change. Memory pressure still triggers a separate immediate eviction pass.
 - The streamer calculates the requested mip from the texture and request sizes, with an adjustment for non-power-of-two sizes. Full upload queues skip sorting when no new build can start.
 - Unloading a scene compacts disposed textures in one pass and drops their pending growth references even when the memory budget prevents new uploads.
-- Models awaiting disposal keep their existing grace period. The renderer skips walking the release queue until the earliest possible expiry, then rechecks holders, pins and recent draws.
+- Models awaiting disposal keep their existing grace period. The renderer skips walking the release queue until the earliest possible expiry, then rechecks holders, pins and recent draws. During play, Laptop frees up to 16 eligible models per frame and Low frees up to eight. Deferred models remain available for reuse. Standard, loading screens and explicit zero-grace cleanup have no cap.
 
 The counts above describe work in the code. Actual frame time depends on the scene, storage and GPU. Window rollover and changes to the texture size cap can still scan the full list.
 
@@ -162,7 +187,30 @@ In a running project set `rom_dashboard 1` in the console to see frame, GPU, mem
 
 1. Run `rom_slow_reset` before reproducing a stall.
 2. Run `rom_slow_dump 5` to log the five most recent samples, newest first. With the editor's MCP endpoint active, `sbox-cli --call perf_slow_frames '{"count":5}'` also returns the threshold, total and cumulative tree depth dispatches.
-3. Use `-romavium-report` for normal GPU sampling or `-romavium-hitches` for a separate diagnostic launch with continuous GPU timestamps and script compilation timing. Both start with a 60 FPS threshold and log the ring at orderly shutdown. The UTC time marks the end of a sample. Render-thread scopes can cover work submitted earlier.
+3. Use `-romavium-report` for normal GPU sampling or `-romavium-hitches` for a separate diagnostic launch with continuous GPU timestamps and script compilation timing. Both start with a 60 FPS threshold, reserve 16,384 samples and log the ring at orderly shutdown. Check the retained and total counts in the header against the extracted rows. The UTC time marks the end of a sample. Render-thread scopes can cover work submitted earlier.
+
+In these two modes, Gen0Collections, Gen1Collections and Gen2Collections count collections since the previous frame, including on-time frame boundaries. The first sample without a baseline leaves these fields empty. A higher-generation collection can increment the other counts too. ProcessAllocatedMiB estimates cumulative managed allocation across threads since process startup. Compare two readings to include intervening on-time frames. This value does not measure live memory or identify an allocation site.
+
+For a long FrameStartMs, inspect JoinMs, StagedWritesMs, FrameCleanupMs, FrameServicesMs, TextureStreamingMs and PublishMs. These report-mode subdivisions overlap the parent. Staged writes and cleanup cover the render-thread handoff path only. Frame services include deferred device work and completed readbacks. Publish includes timing collection and any scheduled pipeline cache flush.
+
+Within FrameServicesMs, RetirementMs measures cleanup of unheld models, materials, empty geometry pages and idle buffers. ModelsFreedThisFrame counts models released in that maintenance pass. ModelsFreedTotal is cumulative. IdleTexturesShrunkTotal and FinerTexturesShrunkTotal count textures reduced to their tail or a coarser requested level. Deltas between nonconsecutive samples include intervening frames.
+
+During a diagnostic run, JoinedRender identifies the render frame that the game thread waited for. Its Frame can be earlier than the enclosing sample. If several draws were joined, the report keeps the one with the longest wait. A missing value means no completed handed-over draw was recorded for that sample. The route report expands these fields into columns beginning with JoinedRender. Use the nested WaitMs for this particular join. JoinMs can include other waits.
+
+With `-romavium-report` or `-romavium-hitches`, `JoinedRender.RecordPass` names the longest single CPU command recording span among the joined draw's cameras. `RecordPassMs` measures one layer or one range of a split mesh pass. `RecordPassSegmentMs` is the enclosing segment. `RecordPassThread` is the managed thread ID. `RecordPassWorker` means the recording ran on another thread than the one that began recording. A missing name means no span was measured. These elapsed times include stalls. Worker totals overlap, and none of these timings measures GPU execution.
+
+In the game checkout, run `python tools/rom_slow_frames.py path/to/game.log --game-log --frame 6379 --output frames.csv` with the frame ID you want. The report separates the waiting frame's GPU match from the joined render's match. It prints unknown for the latter if the corresponding frame was not retained. To compare an individual span to a wait, inspect the joined frame ID and the whole recording time first. A short recording cannot explain a much longer wait by itself.
+
+When the joined draw captures screen-space reflections, `JoinedRender.ReflectionHistory` reports the longest history callback across cameras. `SetupMs`, `ResolveMs` and `MipsMs` partition its CPU elapsed time. `Width`, `Height`, `Ratio` and `Recreated` describe the viewport, downsampling and whether the history target needed allocation. The peak recording span and the peak history callback are selected independently. They can overlap and can come from different cameras. A missing history record means no sample is available.
+
+
+For procedural meshes, check `JoinedRender.ReadBackCount` and `DenseReadBacks` on that same draw. The latter counts contiguous ranges copied straight from the single engine vertex stream. Other layouts retain their ordinary decoding. `ReadBackMs` includes geometry extraction and `ReadBackUploadMs` covers buffer creation and staging inside it. `ReadBackBytes` counts the vertex and index data sent to those buffers. These counters describe work on the recording thread of one retained draw. They exclude worker threads and GPU execution. A missing field means the capture predates this measurement.
+
+The temporary buffers for a model awaiting its streamed mesh are still drawable in the frame that creates them. The renderer stages both writes together and queues their visibility barrier before the next graphics submission. The source stays alive through staging. Vertex order, material slots and index ranges are preserved.
+
+CollectMs, PrepareMs, SetupMs, RecordMs and SubmitMs describe the cameras recorded for that draw. RecordWaitMs is inside RecordMs. WorkerRecordMs sums work across threads, which can exceed elapsed time. JitMs and AllocKiB refer to the drawing thread. Visible counts objects after CPU culling, and ForwardTriangles excludes the depth and shadow passes. The parent MatchedGpuMs belongs to the enclosing sample's frame ID. Never assume that GPU time belongs to a previous joined draw.
+
+The expanded dashboard shows RAM in MiB for the entire process, including native allocations. The heap line measures managed memory only. The GPU memory row shows a dash if the driver reports no budget.
 
 Compare scopes within a frame. Update, render, join, waits and named game work may overlap. Only `MatchedGpuMs` has an exact frame ID match. A null value means no matching timestamp arrived. Latest GPU and upload counters have separate frame numbers. Shader and pipeline counts are cumulative. A gap between samples may include several fast frames. If the measurements do not explain a stall, record its cause as unknown.
 
@@ -172,7 +220,21 @@ The UI, camera preparation, scene, post, output, acquire and frame-start counter
 
 A game can set `Application.RenderSettings.SessionAntiAliasMode` and clear it with `null` on exit. It takes precedence for rendering without editing the saved video preference. The opt-in `-romavium-aa-input` experiment places CMAA2 before FSR 1 on eligible full-window, reduced-size, single-sample views. Confirm the input dimensions in the log. Other views retain the original filtering order.
 
+Combine `-romavium-aa-input -romavium-aa-detail` to test CMAA2's extra sharpness preset on that input pass only. The detail flag alone has no effect. Compare repeated camera pans with both switches, input filtering alone and normal display filtering. Check both contrast and shimmer at the same render scale. Keep this experiment separate from frame-rate qualification.
+
 In a standalone diagnostic launch with `-romavium-edges`, create `screenshots/edge-probe-1.request` when the intended view is ready. Use sequential numbers up to three. Each series takes eight display frames without filtering and eight with the requested filter after a short settling period. The filtered half also saves paired color data immediately before and after CMAA2. Files ending in `.half` contain four 16-bit floats per pixel and `.unorm` files contain four bytes per pixel. Allow at least 2 GB of free disk space. Remove the request files after shutdown. Never grade frame times from this launch.
+
+To measure the result after FSR 1, combine `-romavium-edges -romavium-edges-upscaled -romavium-aa-input`. Add `-romavium-aa-detail` to test the detail variant. This replaces the small paired captures with full-resolution HDR pairs. The reference runs FSR 1 on a copy of the scene before CMAA2. Its partner comes from the regular filtered upscale of the same scene. Both precede tonemapping and UI. Use the separate window captures for visual inspection. They show different instants. If a view cannot run the requested input filter, discard incomplete pairs. The reference dispatch runs only during the diagnostic samples.
+
+Add `-romavium-edges-display-control` to the paired upscale command to run standard CMAA2 on the reference at display resolution. Check for eight `Edge display control` log lines per sequence, with matching input size, display size and sharpness. Compare each before/after pair using the same motion estimate. The reference covers the filter and upscale only. Camera callbacks and UI still run once.
+
+For a smaller motion study add `-romavium-edges-motion` to that command.
+For RGBA16F targets each `.green16` file stores the original green component
+as a half float in row order. The eight pairs per sequence retain the full
+resolution. Only window frames 04 and 16 are saved in full color. At 1080p,
+three such sequences occupy 237.3 MiB, plus filesystem overhead. Verify 16
+planes and two window frames in each folder. Use regular captures for color
+or full luminance comparisons. Neither mode is suitable for measuring FPS.
 
 Projects can call `Sandbox.Diagnostics.PerformanceStats.ReportGameUpdate` once per world update on the main thread with the longest step and nonoverlapping terrain, town and actor totals in milliseconds. `ReportStreamingAllowance` reports the available and normal background budgets in milliseconds. Each frame renews the fraction, with a half-budget floor for progress. This affects regular background work and does not replace a game's own collision and loading priorities.
 
@@ -193,3 +255,17 @@ foreach ($name in 'borealis_gpu_driven_cull_cs', 'borealis_instance_cull_cs', 'b
     .\bin\managed\ShaderCompiler.exe -slang -rebuild -only $name
 }
 ```
+
+### Painted opaque materials
+
+Use the fork shader `shaders/romavium_painted.shader` on an opaque prop with a mipmapped colour texture. For a runtime sample use `Material.FromShader( Shader.Load( "shaders/romavium_painted.shader" ) )` and bind `g_tColor`. Use a separate material instance per distinct texture. Existing standard, foliage, character and terrain materials keep their own shaders.
+
+BrushStrength controls the sharpening of magnified texels. At a footprint of one texel or larger, the offset is zero. SampleGrad receives the original scaled UV gradients, including across wrap boundaries. Pigment cools darker values and warms brighter ones. Set BrushStrength and Pigment to zero for the unmodified texture reference. Tile scales both coordinates and gradients. Matte sets roughness. The shader uses one anisotropic colour sample and the standard lighting path. It provides no transparent cutouts or normal maps.
+
+The Quadro P3200 editor check rendered a 64 by 64 procedural wood texture at noon and dusk. Check motion and cost on a representative scene before assigning this shader to shipped materials. A local shader cook can be run from the fork game folder with `./bin/managed/ShaderCompiler.exe -slang -rebuild -only romavium_painted -assets ./core`.
+
+### Fjordlight film
+
+The optional core shader `shaders/romavium_fjord_film.shader` uses the existing Tonemapping.CurveMaterial hook on the dedicated Fjordlight camera. It expects a linear HDR ColorBuffer and the scene attribute FjordView (view index, light index, film active, reserved). Disable automatic exposure and the surface vignette while the film is active. Keep the default gameplay camera and gamma output unchanged.
+
+The shader samples 12 bloom offsets and up to 24 shaft positions, sharing the centre read. It skips shafts outside their positive weight and in the gate view. On the test laptop the effect increased editor GPU time at 720p, so keep it optional. Run the shader compiler on this source after a clean checkout.

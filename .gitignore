@@ -100,3 +100,7 @@ engine/TestResults/
 /game/screenshots
 /game/tools
 /game/aftermath_dumps
+
+!game/core/shaders/romavium_painted.shader.meta
+!game/core/shaders/romavium_fjord_film.shader.meta
+!game/core/shaders/romavium_fjord_world.shader.meta

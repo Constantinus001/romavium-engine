@@ -126,6 +126,15 @@ internal sealed class SboxRenderHost : RenderHost
 		published.Publish();
 	}
 
+	public override bool MeasureRecordPasses => Sandbox.Diagnostics.SlowFrames.Reporting;
+
+	public override void RecordedPass( string layer, double ms, double segmentMs, int thread, bool worker )
+		=> ManagedSceneRendering.Report( new ManagedFrameCounters
+		{
+			RecordPass = layer, RecordPassMs = ms, RecordPassSegmentMs = segmentMs,
+			RecordPassThread = thread, RecordPassWorker = worker
+		} );
+
 	// Native's counters leave out Borealis's draws; these go into the frame stats beside them
 	public override void Rendered( in RenderStats stats ) => ManagedSceneRendering.Report( ManagedFrameCounters.From( stats ) );
 }

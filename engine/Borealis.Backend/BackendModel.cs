@@ -309,6 +309,9 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 	/// A draw adds BaseVertex after fetching each index. Only the stored values need to fit, even on a mesh with more
 	/// than 65,536 vertices. Leave the CPU source in its original format for the meshlet and LOD workers.
 	/// </summary>
+	// Optimize on first use during loading. A large index conversion can otherwise trigger
+	// synchronous recompilation in the middle of the first terrain transition.
+	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization )]
 	(BufferHandle Buffer, int PageSlot, uint First, IndexFormat Format) UploadIndices( ModelMesh mesh, int index, GpuDrivenTables tables, bool skinned )
 	{
 		var source = mesh.IndexBuffers[index];

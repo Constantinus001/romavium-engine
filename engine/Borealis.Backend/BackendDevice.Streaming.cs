@@ -535,7 +535,7 @@ public sealed partial class BackendDevice
 	}
 
 	readonly Dictionary<RenderMesh, ModelLife> modelLives = new( ReferenceEqualityComparer.Instance );
-	readonly List<ModelLife> unheldModels = new();
+	readonly Queue<ModelLife> unheldModels = new();
 	// Earliest release time, independent of changes to ModelGraceSeconds. Writers hold modelLives.
 	long oldestRelease = long.MaxValue;
 	readonly List<RenderMesh> freeing = new();
@@ -544,6 +544,9 @@ public sealed partial class BackendDevice
 
 	/// <summary>Seconds a model nothing holds is kept, so the same map loaded again soon finds it.</summary>
 	public static double ModelGraceSeconds { get; set; } = 10;
+
+	/// <summary>Limit device-thread cleanup during play. Zero leaves retirement unrestricted.</summary>
+	internal int ModelRetirementsPerFrame { get; set; }
 
 	/// <summary>Models freed after nothing held them, for soaks and tests.</summary>
 	public int ModelsFreed { get; private set; }
@@ -577,7 +580,7 @@ public sealed partial class BackendDevice
 		if ( life.Queued ) return;
 		if ( life.ReleasedAt < oldestRelease ) Volatile.Write( ref oldestRelease, life.ReleasedAt );
 		life.Queued = true;
-		unheldModels.Add( life );
+		unheldModels.Enqueue( life );
 	}
 
 	/// <summary>
@@ -616,20 +619,27 @@ public sealed partial class BackendDevice
 			lock ( modelLives )
 			{
 				long next = long.MaxValue;
-				for ( int i = unheldModels.Count - 1; i >= 0; i-- )
+				int limit = loading || ModelGraceSeconds <= 0 ? 0 : ModelRetirementsPerFrame;
+				// Rotate survivors once. Deferred meshes stay tracked and can still be reclaimed by
+				// a returning world. Start the next frame with the oldest unexamined batch.
+				for ( int remaining = unheldModels.Count; remaining > 0; remaining-- )
 				{
-					var life = unheldModels[i];
+					if ( limit > 0 && freeing.Count >= limit )
+					{
+						next = Math.Min( next, first );
+						break;
+					}
+					var life = unheldModels.Dequeue();
 					if ( life.Holders > 0 || life.Pinned )
 					{
 						life.Queued = false;
-						unheldModels[i] = unheldModels[^1];
-						unheldModels.RemoveAt( unheldModels.Count - 1 );
 						continue;
 					}
 
 					if ( life.ReleasedAt > due )
 					{
 						next = Math.Min( next, life.ReleasedAt );
+						unheldModels.Enqueue( life );
 						continue;
 					}
 					if ( life.Model is { } drawn && drawn.LastUsedFrame > life.ReleasedFrame )
@@ -640,12 +650,11 @@ public sealed partial class BackendDevice
 						ModelsDrawnUnheld++;
 						if ( !life.Reported ) (warnings ??= new()).Add( drawn.Name );
 						life.Reported = true;
+						unheldModels.Enqueue( life );
 						continue;
 					}
 
 					life.Queued = false;
-					unheldModels[i] = unheldModels[^1];
-					unheldModels.RemoveAt( unheldModels.Count - 1 );
 					modelLives.Remove( life.Mesh );
 					freeing.Add( life.Mesh );
 					if ( life.Key.Path is not null )

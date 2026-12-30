@@ -23,6 +23,10 @@ public class ExportConfig
 	[Title( "Export Directory" ), Editor( "folder" )]
 	public string TargetDir { get; set; }
 
+	/// <summary>Optional free space to keep on the target volume when copying a standalone build.</summary>
+	[Title( "Free space to keep (MiB)" )]
+	public int ReserveFreeMiB { get; set; }
+
 	/// <summary>
 	/// The target .exe name for this export
 	/// </summary>

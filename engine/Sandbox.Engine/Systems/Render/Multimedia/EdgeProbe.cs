@@ -1,4 +1,6 @@
+using System;
 using System.IO;
+using System.Runtime.InteropServices;
 
 namespace Sandbox;
 
@@ -10,17 +12,37 @@ namespace Sandbox;
 internal static class EdgeProbe
 {
 	internal static readonly bool Enabled = Application.IsStandalone && Utility.CommandLine.HasSwitch( "-romavium-edges" );
+	static readonly bool Upscaled = Enabled && Utility.CommandLine.HasSwitch( "-romavium-edges-upscaled" );
+	internal static readonly bool DisplayControl = Upscaled && Utility.CommandLine.HasSwitch( "-romavium-edges-display-control" );
+	static readonly bool MotionOnly = Upscaled && Utility.CommandLine.HasSwitch( "-romavium-edges-motion" );
+	internal static bool PairUpscaled => Upscaled && remaining is > 0 and <= Half - 4 && !FilterRan;
 	internal static bool FilterRan;
 	internal static bool SkipFilter => remaining > Half;
 	const int Half = 12, MaxSeries = 3;
 	static int remaining, series, poll;
 	static string directory;
 
-	// Capture identical pixels around the actual filter. The paired samples
-	// exclude upscaling, camera motion between variants and UI changes.
-	internal static void Sample( Texture color, bool after )
+	// Paired motion tracking reads only the second channel of the half-float
+	// surface. Preserve its bit pattern, including HDR values, in scanline order.
+	internal static void WriteGreenPlane( Stream output, ReadOnlySpan<byte> rgba16 )
 	{
-		if ( remaining is <= 0 or > Half - 4 || FilterRan ) return;
+		if ( rgba16.Length % 8 != 0 ) throw new ArgumentException( "Incomplete RGBA16 pixel", nameof( rgba16 ) );
+		var source = MemoryMarshal.Cast<byte, ushort>( rgba16 );
+		Span<ushort> block = stackalloc ushort[2048];
+		while ( source.Length > 0 )
+		{
+			int count = Math.Min( source.Length / 4, block.Length );
+			for ( int i = 0; i < count; i++ ) block[i] = source[i * 4 + 1];
+			output.Write( MemoryMarshal.AsBytes( block[..count] ) );
+			source = source[(count * 4)..];
+		}
+	}
+
+	// Paired readbacks use the same scene, either around the input filter or
+	// after both versions have passed through FSR 1, before display effects.
+	internal static void Sample( Texture color, bool after, bool upscaled = false )
+	{
+		if ( remaining is <= 0 or > Half - 4 || upscaled != Upscaled || (FilterRan && !upscaled) ) return;
 		if ( Graphics.Backend is not BorealisVulkanRenderBackend gpu ) return;
 		int w = color.Width, h = color.Height;
 		if ( w <= 0 || h <= 0 || (long)w * h > 1920 * 1080 ) return;
@@ -30,9 +52,11 @@ internal static class EdgeProbe
 			if ( pixels.Length != w * h * 8 && pixels.Length != w * h * 4 ) return;
 			try
 			{
-				string suffix = pixels.Length == w * h * 8 ? ".half" : ".unorm";
+				bool green = MotionOnly && pixels.Length == w * h * 8;
+				string suffix = green ? ".green16" : pixels.Length == w * h * 8 ? ".half" : ".unorm";
 				using var file = new FileStream( path + suffix, FileMode.CreateNew, FileAccess.Write, FileShare.None );
-				file.Write( pixels );
+				if ( green ) WriteGreenPlane( file, pixels );
+				else file.Write( pixels );
 			}
 			catch ( IOException e ) { Log.Warning( $"Edge pair unavailable: {e.Message}" ); }
 			catch ( UnauthorizedAccessException e ) { Log.Warning( $"Edge pair denied: {e.Message}" ); }
@@ -65,6 +89,7 @@ internal static class EdgeProbe
 
 		int frame = 2 * Half - remaining--;
 		if ( frame % Half < 4 ) return; // allow four frames after the switch
+		if ( MotionOnly && frame % Half != 4 ) return;
 		if ( Graphics.Backend is not BorealisVulkanRenderBackend gpu || BorealisVulkanWindow.Drawing?.Target is not { } target ) return;
 		int w = target.Width, h = target.Height;
 		if ( w <= 0 || h <= 0 || (long)w * h > 1920 * 1080 ) return;

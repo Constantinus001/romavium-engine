@@ -32,6 +32,12 @@ internal sealed class HeadlessRenderHost : Borealis.RenderHost
 
 	public override Borealis.GpuDevice Device => Headless;
 
+	public bool MeasurePasses;
+	public override bool MeasureRecordPasses => MeasurePasses;
+	public (string name, double ms, double segment, int thread, bool worker)? Peak;
+	public override void RecordedPass( string layer, double ms, double segmentMs, int thread, bool worker )
+		=> Peak = (layer, ms, segmentMs, thread, worker);
+
 	/// <summary>
 	/// Borealis's debug views, for the tests of them, which are [DoNotParallelize] and turn them off after.
 	/// </summary>

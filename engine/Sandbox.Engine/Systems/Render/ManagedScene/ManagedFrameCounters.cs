@@ -27,6 +27,19 @@ internal struct ManagedFrameCounters
 	/// <summary>Main thread time in each phase, in milliseconds, and the worker threads' recording time added up.</summary>
 	public double SyncMs, CollectMs, PrepareMs, SetupMs, RecordMs, RecordWaitMs, SubmitMs, WorkerRecordMs;
 
+	// Keep one coherent maximum across cameras. A layer name must not retain its scene.
+	internal readonly record struct HistoryTiming( int Width, int Height, int Ratio, bool Recreated,
+		double SetupMs, double ResolveMs, double MipsMs )
+	{
+		public double TotalMs => SetupMs + ResolveMs + MipsMs;
+	}
+
+	internal HistoryTiming ReflectionHistory;
+	public string RecordPass;
+	public double RecordPassMs, RecordPassSegmentMs;
+	public int RecordPassThread;
+	public bool RecordPassWorker;
+
 	/// <summary>Draw calls in every pass.</summary>
 	public readonly int TotalDraws => Draws + DepthDraws + ShadowDraws + CustomDraws;
 
@@ -83,6 +96,18 @@ internal struct ManagedFrameCounters
 		RecordWaitMs += other.RecordWaitMs;
 		SubmitMs += other.SubmitMs;
 		WorkerRecordMs += other.WorkerRecordMs;
+		// Retain a single real camera's longest history callback. Different cameras
+		// may have the longest pass and the longest history callback.
+		if ( other.ReflectionHistory.TotalMs > ReflectionHistory.TotalMs )
+			ReflectionHistory = other.ReflectionHistory;
+		if ( other.RecordPassMs > RecordPassMs )
+		{
+			RecordPass = other.RecordPass;
+			RecordPassMs = other.RecordPassMs;
+			RecordPassSegmentMs = other.RecordPassSegmentMs;
+			RecordPassThread = other.RecordPassThread;
+			RecordPassWorker = other.RecordPassWorker;
+		}
 	}
 }
 
@@ -123,7 +148,7 @@ internal static partial class ManagedSceneRendering
 		return TakeFrame();
 	}
 
-	internal static void CompleteHandedOver( ManagedFrameCounters counters )
+	internal static ManagedFrameCounters CompleteHandedOver( ManagedFrameCounters counters )
 	{
 		counters.Add( TakeFrame() );
 		lock ( completedLock )
@@ -131,6 +156,7 @@ internal static partial class ManagedSceneRendering
 			completed = counters;
 			hasCompleted = true;
 		}
+		return counters;
 	}
 
 	static ManagedFrameCounters TakeFrame()

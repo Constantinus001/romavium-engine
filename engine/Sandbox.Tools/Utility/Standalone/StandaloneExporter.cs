@@ -132,8 +132,32 @@ public partial class StandaloneExporter
 		var orderedFiles = _files.OrderBy( x => x.Step );
 		try
 		{
+			// Opt in for local builds on space-constrained machines. Count queued
+			// sources once per final destination, without assuming a compression ratio.
+			DriveInfo drive = null;
+			long reserve = (long)_exportConfig.ReserveFreeMiB << 20;
+			long bytesToCheck = 0;
+			if ( reserve > 0 )
+			{
+				drive = new DriveInfo( Path.GetPathRoot( Path.GetFullPath( _exportConfig.TargetDir ) ) );
+				long queued = _files.Sum( f => f.SourceBytes );
+				CheckCopySpace( drive.AvailableFreeSpace, queued, reserve );
+			}
 			foreach ( var f in orderedFiles )
 			{
+				if ( drive is not null )
+				{
+					long size = f.SourceBytes;
+					// Recheck every 32 MiB and before any large file. A second
+					// process or filesystem overhead can consume the initial margin.
+					if ( size >= bytesToCheck )
+					{
+						long free = drive.AvailableFreeSpace;
+						CheckCopySpace( free, size, reserve );
+						bytesToCheck = Math.Min( 32L << 20, free - reserve );
+					}
+					bytesToCheck -= size;
+				}
 				await CopyFileAsync( f );
 			}
 		}
@@ -147,6 +171,15 @@ public partial class StandaloneExporter
 			_temporarySources.Clear();
 		}
 	}
+
+	internal static void CheckCopySpace( long available, long queued, long reserve )
+	{
+		if ( available < reserve || queued > available - reserve )
+			throw new IOException( $"Insufficient space for standalone export. Available {available:N0} bytes, copy needs {queued:N0} bytes, reserve {reserve:N0} bytes." );
+	}
+
+	internal static bool IsDiskFull( IOException error ) =>
+		OperatingSystem.IsWindows() ? (error.HResult & 0xffff) is 39 or 112 : error.HResult == 28;
 
 
 	private StandaloneManifest CreateStandaloneManifest( string baseDir )
@@ -356,6 +389,11 @@ public partial class StandaloneExporter
 				{
 					File.Copy( file.Source, file.Destination, true );
 					file.State = QueuedFileState.Copied;
+				}
+				catch ( IOException ex ) when ( IsDiskFull( ex ) )
+				{
+					file.State = QueuedFileState.FailedToCopy;
+					throw;
 				}
 				catch ( Exception ex )
 				{

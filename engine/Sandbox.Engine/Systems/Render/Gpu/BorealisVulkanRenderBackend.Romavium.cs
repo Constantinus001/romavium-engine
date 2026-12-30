@@ -44,6 +44,7 @@ internal sealed partial class BorealisVulkanRenderBackend
 		Services.LoadBudgetMs = low ? 2 : 3;
 		Services.LoadBudgetShare = low ? 0.10 : 0.15;
 		Services.LoadBudgetMaxMs = low ? 5 : 8;
+		Services.ModelRetirementsPerFrame = low ? 8 : 16;
 		Services.LoadUploadBytes = (low ? 8L : 16L) << 20;
 		Services.Uploads.HeadroomBytes = (low ? 384L : 768L) << 20;
 

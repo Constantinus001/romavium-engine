@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Borealis.Shaders;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace Sandbox;
 
@@ -259,7 +260,13 @@ internal sealed partial class BorealisVulkanRenderBackend
 
 		if ( geometry is null )
 		{
+			long start = readBackStats.Active ? Stopwatch.GetTimestamp() : 0;
 			geometry = ReadBackGeometry( model, lod );
+			if ( readBackStats.Active )
+			{
+				readBackStats.Count++;
+				readBackStats.TotalMs += Stopwatch.GetElapsedTime( start ).TotalMilliseconds;
+			}
 			geometry.AwaitsRuntime = awaits;
 			geometry.Revision = model.Revision;
 		}
@@ -345,13 +352,124 @@ internal sealed partial class BorealisVulkanRenderBackend
 	/// </summary>
 	internal static Func<BorealisVulkanRenderBackend, Model, (Borealis.RenderMesh Mesh, bool Pending)?> RuntimeMeshOf { get; set; }
 
+	// Match TryReadBuilderDrawCall's ascending vertex order, including gaps. Remap the
+	// copied indices before reusing the map as the list of original vertex numbers.
+	internal static int CompactTriangleIndices( Span<uint> indices, Span<uint> map )
+	{
+		if ( indices.IsEmpty || indices.Length % 3 != 0 ) return 0;
+		map.Clear();
+		foreach ( var index in indices )
+		{
+			if ( index >= (uint)map.Length ) return 0;
+			map[(int)index] = 1;
+		}
+
+		int count = 0;
+		for ( int i = 0; i < map.Length; i++ )
+			if ( map[i] != 0 ) map[i] = (uint)++count;
+		for ( int i = 0; i < indices.Length; i++ ) indices[i] = map[(int)indices[i]] - 1;
+		int at = 0;
+		for ( int i = 0; i < map.Length; i++ )
+			if ( map[i] != 0 ) map[at++] = (uint)i;
+		return count;
+	}
+
+	// The compacted map is strictly increasing. A dense range of the engine's exact
+	// single-stream layout is already in upload order, including both four-component UVs.
+	// The caller must keep the returned native storage alive through the staging copy.
+	internal static NativeBytes DenseVertexStorage( MeshBuffers source, ReadOnlySpan<uint> map )
+	{
+		var vb = source.Vertices;
+		if ( map.IsEmpty || map[^1] >= (uint)vb.ElementCount || map[^1] - map[0] != (uint)map.Length - 1 ||
+			source.AdditionalStreams is not null || vb.ElementSize != Unsafe.SizeOf<Vertex>() ||
+			!ReferenceEquals( vb.Fields, VertexLayout.FieldsOf( typeof( Vertex ) ) ) ) return null;
+		return vb.Data;
+	}
+
+	// Procedural scenery can need a temporary draw while its streamed model is still
+	// pending. Bound scratch storage and keep native offsets, other topologies and
+	// multiple draws on the general path below.
+	ModelGeometry SingleBuilderDraw( Model model, MeshBuffers source, Model.ModelMeshInfo.DrawCallData draw )
+	{
+		if ( draw.PrimitiveType != (int)Graphics.PrimitiveType.Triangles || draw.BaseVertex != 0 || draw.StartIndex != 0 ||
+			draw.Vertices is <= 0 or > 65536 || draw.Indices is < 3 or > 393216 ||
+			draw.Vertices > source.VertexCount || draw.Indices > source.IndexCount || source.Fields is null ) return null;
+
+		var scratch = ArrayPool<uint>.Shared.Rent( draw.Indices + draw.Vertices );
+		Vertex[] buffer = null;
+		try
+		{
+			var indices = scratch.AsSpan( 0, draw.Indices );
+			var map = scratch.AsSpan( draw.Indices, draw.Vertices );
+			if ( !source.CopyIndices( 0, MemoryMarshal.Cast<uint, int>( indices ) ) ) return null;
+			var count = CompactTriangleIndices( indices, map );
+			if ( count == 0 ) return null;
+
+			ModelGeometry geometry;
+			if ( DenseVertexStorage( source, map[..count] ) is { } storage )
+			{
+				var vertices = MemoryMarshal.Cast<byte, Vertex>( storage.Span ).Slice( (int)map[0], count );
+				geometry = UploadReadBack( model, vertices, indices );
+				GC.KeepAlive( storage );
+				if ( readBackStats.Active ) readBackStats.Dense++;
+			}
+			else
+			{
+				buffer = ArrayPool<Vertex>.Shared.Rent( count );
+				var vertices = buffer.AsSpan( 0, count );
+				vertices.Clear(); // Absent attributes retain their initial values in ReadVertices.
+				if ( !source.ReadVertices( vertices, 0, map[..count], asDrawn: true ) ) return null;
+				geometry = UploadReadBack( model, vertices, indices );
+			}
+			geometry.Draws = [new ModelDraw( draw.Material, 0, new GeometryDraw
+			{
+				Vertices = geometry.Vertices,
+				Layout = VertexStreamLayout.EngineVertex,
+				Indices = geometry.Indices,
+				IndexFormat = IndexFormat.UInt32,
+				Topology = PrimitiveTopology.TriangleList,
+				Count = indices.Length,
+			}, true )];
+			return geometry;
+		}
+		finally
+		{
+			ArrayPool<uint>.Shared.Return( scratch );
+			if ( buffer is not null ) ArrayPool<Vertex>.Shared.Return( buffer );
+		}
+	}
+
+	ModelGeometry UploadReadBack( Model model, Span<Vertex> vertices, Span<uint> indices )
+	{
+		long start = readBackStats.Active ? Stopwatch.GetTimestamp() : 0;
+		var geometry = new ModelGeometry { FreeQueue = freedModelBuffers };
+		geometry.Vertices = gpu.CreateBuffer( new BufferInfo { Size = (long)vertices.Length * Unsafe.SizeOf<Vertex>(), Usage = BufferUsage.Vertex | BufferUsage.CopyDestination, Name = $"Model {model.Name}" } );
+		geometry.Indices = gpu.CreateBuffer( new BufferInfo { Size = (long)indices.Length * sizeof( uint ), Usage = BufferUsage.Index | BufferUsage.CopyDestination, Name = $"Model {model.Name} indices" } );
+		// These buffers are new. Copy them to staging now and order both transfers
+		// ahead of the draw, avoiding two synchronous queue waits during recording.
+		using ( gpu.DeferUploads() )
+		{
+			gpu.WriteBuffer( geometry.Vertices, MemoryMarshal.AsBytes( vertices ) );
+			gpu.WriteBuffer<uint>( geometry.Indices, indices );
+		}
+		if ( readBackStats.Active )
+		{
+			readBackStats.UploadMs += Stopwatch.GetElapsedTime( start ).TotalMilliseconds;
+			readBackStats.Bytes += (long)vertices.Length * Unsafe.SizeOf<Vertex>() + (long)indices.Length * sizeof( uint );
+		}
+		return geometry;
+	}
+
 	/// <summary>A model made at run time, its draws at a LOD read back from Source 2's buffers.</summary>
 	ModelGeometry ReadBackGeometry( Model model, int lod )
 	{
+		var meshes = model.MeshInfo.Meshes;
+		if ( model.BuilderMeshes is [var source] && meshes is [{ DrawCalls: [var draw] }] &&
+			(meshes[0].LodMask & (1 << lod)) != 0 && SingleBuilderDraw( model, source, draw ) is { } single ) return single;
+
 		var vertices = new List<Vertex>();
 		var indices = new List<uint>();
 		var draws = new List<(Material Material, int Slot, Graphics.PrimitiveType Primitive, int First, int Count, long IndexOffset, long VertexOffset)>();
-		var meshes = model.MeshInfo.Meshes;
 		for ( int mesh = 0; mesh < meshes.Length; mesh++ )
 		{
 			if ( (meshes[mesh].LodMask & (1 << lod)) == 0 ) continue;
@@ -370,13 +488,8 @@ internal sealed partial class BorealisVulkanRenderBackend
 			}
 		}
 
-		var geometry = new ModelGeometry { FreeQueue = freedModelBuffers };
-		if ( indices.Count == 0 ) return geometry;
-
-		geometry.Vertices = gpu.CreateBuffer( new BufferInfo { Size = (long)vertices.Count * Unsafe.SizeOf<Vertex>(), Usage = BufferUsage.Vertex | BufferUsage.CopyDestination, Name = $"Model {model.Name}" } );
-		geometry.Indices = gpu.CreateBuffer( new BufferInfo { Size = (long)indices.Count * sizeof( uint ), Usage = BufferUsage.Index | BufferUsage.CopyDestination, Name = $"Model {model.Name} indices" } );
-		gpu.WriteBuffer( geometry.Vertices, MemoryMarshal.AsBytes( CollectionsMarshal.AsSpan( vertices ) ) );
-		gpu.WriteBuffer<uint>( geometry.Indices, CollectionsMarshal.AsSpan( indices ) );
+		if ( indices.Count == 0 ) return new ModelGeometry();
+		var geometry = UploadReadBack( model, CollectionsMarshal.AsSpan( vertices ), CollectionsMarshal.AsSpan( indices ) );
 
 		// Read back with plain normals and tangents
 		var drawn = new ModelDraw[draws.Count];

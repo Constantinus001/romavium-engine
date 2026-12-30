@@ -4,28 +4,39 @@ partial class StandaloneExporter
 {
 	async Task Compile()
 	{
-		var compilerSettings = Project.Config.GetCompileSettings();
+		var generated = await CompileAssemblies( Project );
+		Dictionary<string, object> extrafiles = new();
+		foreach ( var (name, contents) in generated )
+		{
+			extrafiles[$".bin/{name}.dll"] = contents;
+			Logger.Info( $"Adding: {name}.dll" );
+			PeekAssembly( name, contents );
+		}
+
+		_exportConfig.AssemblyFiles = extrafiles;
+	}
+
+	/// <summary>
+	/// Compile game code with the standalone settings for a local editor check.
+	/// Returns assembly names and bytes. No manifest, asset copies or executable are produced.
+	/// </summary>
+	public static async Task<IReadOnlyDictionary<string, byte[]>> CompileAssemblies( Project project )
+	{
+		var compilerSettings = project.Config.GetCompileSettings();
 		compilerSettings.Whitelist = false;
 		if ( !compilerSettings.GetPreprocessorSymbols().Contains( "STANDALONE" ) )
 			compilerSettings.DefineConstants += ";STANDALONE";
 
-		var generated = await EditorUtility.Projects.Compile( Project, compilerSettings, ( s ) => Logger.Info( $"[Compiler] {s}" ) );
+		var generated = await EditorUtility.Projects.Compile( project, compilerSettings, ( s ) => Logger.Info( $"[Compiler] {s}" ) );
 		if ( generated == null )
 		{
 			throw new System.Exception( "Failed to compile project" );
 		}
 
-		Dictionary<string, object> extrafiles = new();
-
+		Dictionary<string, byte[]> assemblies = new();
 		foreach ( var assembly in generated )
-		{
-			extrafiles[$".bin/{assembly.Compiler.AssemblyName}.dll"] = assembly.AssemblyData;
-			Logger.Info( $"Adding: {assembly.Compiler.AssemblyName}.dll" );
-
-			PeekAssembly( assembly.Compiler.AssemblyName, assembly.AssemblyData );
-		}
-
-		_exportConfig.AssemblyFiles = extrafiles;
+			assemblies[assembly.Compiler.AssemblyName] = assembly.AssemblyData;
+		return assemblies;
 	}
 
 	/// <summary>

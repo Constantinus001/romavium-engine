@@ -83,7 +83,7 @@ internal sealed class Cmaa2Renderer : IDisposable
 		return ComparisonPath( actualPath ).Equals( ComparisonPath( expectedPath ), StringComparison.OrdinalIgnoreCase );
 	}
 
-	internal bool Render()
+	internal bool Render( bool inputDetail )
 	{
 		var compute = _computeShader;
 		var composite = _compositeMaterial;
@@ -168,7 +168,7 @@ internal sealed class Cmaa2Renderer : IDisposable
 			Graphics.UavBarrier( resources.BlendItems );
 
 			var srgb = colorFormat == ImageFormat.RGBA8888 ? 1 : 0;
-			SetComputeAttributes( resources, colorTarget, edgesTarget, blendHeadsTarget, width, height, srgb, 0, includeColor: true, includeOutput: false );
+			SetComputeAttributes( resources, colorTarget, edgesTarget, blendHeadsTarget, width, height, srgb, inputDetail, 0, includeColor: true, includeOutput: false );
 			compute.DispatchWithAttributes( resources.Attributes, ((width + 27) / 28) * 16, ((height + 27) / 28) * 16, 1 );
 
 			Graphics.UavBarrier( edgesTarget.ColorTarget );
@@ -176,13 +176,13 @@ internal sealed class Cmaa2Renderer : IDisposable
 			Graphics.UavBarrier( resources.Candidates );
 			Graphics.UavBarrier( resources.Control );
 
-			SetComputeAttributes( resources, colorTarget, edgesTarget, blendHeadsTarget, width, height, srgb, 1, includeColor: false, includeOutput: false );
+			SetComputeAttributes( resources, colorTarget, edgesTarget, blendHeadsTarget, width, height, srgb, inputDetail, 1, includeColor: false, includeOutput: false );
 			compute.DispatchWithAttributes( resources.Attributes, 2, 1, 1 );
 			Graphics.UavBarrier( resources.Control );
 			Graphics.ResourceBarrierTransition( resources.DispatchArgs, ResourceState.UnorderedAccess, ResourceState.IndirectArgument );
 			resources.DispatchArgsInIndirectState = true;
 
-			SetComputeAttributes( resources, colorTarget, edgesTarget, blendHeadsTarget, width, height, srgb, 2, includeColor: true, includeOutput: false );
+			SetComputeAttributes( resources, colorTarget, edgesTarget, blendHeadsTarget, width, height, srgb, inputDetail, 2, includeColor: true, includeOutput: false );
 			compute.DispatchIndirectWithAttributes( resources.Attributes, resources.DispatchArgs );
 
 			Graphics.UavBarrier( resources.BlendItems );
@@ -192,13 +192,13 @@ internal sealed class Cmaa2Renderer : IDisposable
 
 			Graphics.ResourceBarrierTransition( resources.DispatchArgs, ResourceState.IndirectArgument, ResourceState.UnorderedAccess );
 			resources.DispatchArgsInIndirectState = false;
-			SetComputeAttributes( resources, colorTarget, edgesTarget, blendHeadsTarget, width, height, srgb, 1, includeColor: false, includeOutput: false );
+			SetComputeAttributes( resources, colorTarget, edgesTarget, blendHeadsTarget, width, height, srgb, inputDetail, 1, includeColor: false, includeOutput: false );
 			compute.DispatchWithAttributes( resources.Attributes, 1, 2, 1 );
 			Graphics.UavBarrier( resources.Control );
 			Graphics.ResourceBarrierTransition( resources.DispatchArgs, ResourceState.UnorderedAccess, ResourceState.IndirectArgument );
 			resources.DispatchArgsInIndirectState = true;
 
-			SetComputeAttributes( resources, colorTarget, edgesTarget, blendHeadsTarget, width, height, srgb, 3, includeColor: false, includeOutput: true );
+			SetComputeAttributes( resources, colorTarget, edgesTarget, blendHeadsTarget, width, height, srgb, inputDetail, 3, includeColor: false, includeOutput: true );
 			Graphics.UavBarrier( colorTarget.ColorTarget );
 			Graphics.ResourceBarrierTransition( colorTarget.ColorTarget, ResourceState.UnorderedAccess );
 			compute.DispatchIndirectWithAttributes( resources.Attributes, resources.DispatchArgs );
@@ -329,12 +329,13 @@ internal sealed class Cmaa2Renderer : IDisposable
 			EngineLoop.DisposeAtFrameEnd( resources );
 	}
 
-	private static void SetComputeAttributes( ResourceSet resources, RenderTarget colorTarget, RenderTarget edgesTarget, RenderTarget blendHeadsTarget, int width, int height, int srgb, int pass, bool includeColor, bool includeOutput )
+	private static void SetComputeAttributes( ResourceSet resources, RenderTarget colorTarget, RenderTarget edgesTarget, RenderTarget blendHeadsTarget, int width, int height, int srgb, bool inputDetail, int pass, bool includeColor, bool includeOutput )
 	{
 		var attributes = resources.Attributes;
 		attributes.Clear();
 		attributes.SetCombo( "D_PASS", pass );
 		attributes.SetCombo( "D_SRGB", srgb );
+		attributes.SetCombo( "D_INPUT_DETAIL", inputDetail ? 1 : 0 );
 		attributes.Set( "Cmaa2Dimensions", new Vector2Int( width, height ) );
 		attributes.Set( "Cmaa2CandidateCapacity", (uint)resources.Candidates.ElementCount );
 		attributes.Set( "Cmaa2BlendLocationCapacity", (uint)resources.BlendLocations.ElementCount );

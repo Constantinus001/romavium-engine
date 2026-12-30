@@ -70,7 +70,7 @@ internal static partial class DevTools
 		if ( GpuFromPasses ) gpuMs = GpuProfilerStats.BusyMs;
 
 		Frames.Push( (float)frameMs, (float)idleMs, gpuMs, selfMs, allocKb, gcMs, gcGen );
-		SlowFrames.Capture( Frames );
+		SlowFrames.Capture( Frames, allocated, gen0, gen1, gen2 );
 	}
 
 	/// <summary>

@@ -410,6 +410,37 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	/// <summary>Made outside any block, with the rest of a frame's materials (materials can't be made while drawing).</summary>
 	public static void Prepare() => _ = DepthResolve;
 
+	// Standalone diagnostic only. Capture the reference with the same EASU/RCAS
+	// settings as the regular upscale. The reference never replaces scene colour.
+	internal bool CaptureFsr1Reference( SceneCamera camera, Rect renderViewport, Rect displayViewport )
+	{
+		using var source = RenderTarget.GetTemporary( RenderSize.x, RenderSize.y, Graphics.IdealColorFormat,
+			ImageFormat.None, MultisampleAmount.MultisampleNone, 1, "EdgeProbeInput" );
+		backend.ResolveColor( source.ColorTarget, renderViewport );
+		Fsr1( source.ColorTarget, renderViewport, displayViewport );
+		if ( EdgeProbe.DisplayControl )
+		{
+			// Apply the profile filter to the display-sized reference, then resume
+			// drawing the original scene at its original viewport for the input pass.
+			var target = Graphics.RenderTarget;
+			var viewport = Graphics.Viewport;
+			try
+			{
+				Graphics.RenderTarget = depthTarget;
+				Graphics.Viewport = displayViewport;
+				if ( !camera.ApplyAntiAliasing( reference: true ) ) return false;
+				Log.Info( $"Edge display control: CMAA2 after FSR1 {RenderSize.x}x{RenderSize.y} to {output.Width}x{output.Height}, sharpness {sharpness}" );
+			}
+			finally
+			{
+				Graphics.RenderTarget = target;
+				Graphics.Viewport = viewport;
+			}
+		}
+		EdgeProbe.Sample( output, after: false, upscaled: true );
+		return true;
+	}
+
 	void Fsr1( Texture color, Rect renderViewport, Rect displayViewport )
 	{
 		var lowSize = new Vector2( renderViewport.Width, renderViewport.Height );

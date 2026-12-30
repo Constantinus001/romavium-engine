@@ -158,6 +158,9 @@ partial class PhysicsBody3d
 	public override unsafe PhysicsShape AddMeshShape( Span<Vector3> vertices, Span<int> indices )
 		=> AddMeshShape( vertices, indices, true );
 
+	// Compile the validation loop at full optimization on first use instead of switching
+	// tiers while validating a large terrain collider on the game thread.
+	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization )]
 	unsafe PhysicsShape AddMeshShape( Span<Vector3> vertices, Span<int> indices, bool rebuildMass )
 	{
 		using var cpu = CpuMeshShape.Start();
